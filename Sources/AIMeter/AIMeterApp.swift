@@ -427,7 +427,7 @@ final class UsageMonitor: ObservableObject {
         isLoadingSubscriptions = true
         defer { isLoadingSubscriptions = false }
         guard let data = customSubscriptionsJSON.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode([CustomSubscriptionConfig].self, from: data) else {
+              let decoded = CustomSubscriptionConfig.decodeLossyList(from: data) else {
             customSubscriptions = []
             return
         }

@@ -201,6 +201,27 @@ final class AIMeterCLIWriteTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerURL.path))
     }
 
+    func testUpdateIsRefusedWhenDataDirectoryIsOverridden() throws {
+        try writeAllFixtures()
+        // The flag form: only the data files would move, the preferences would
+        // still be the app's own, so a real write must be refused.
+        let flagged = run(["update", "service", "openai", "--disabled", "--data-dir", tempDirectory.path])
+        XCTAssertNotEqual(flagged.exitCode, 0)
+        XCTAssertNil(defaults.object(forKey: "showOpenAISection"))
+        // The environment-variable form (set by the executable entry point).
+        var environment = makeEnvironment()
+        environment.dataDirectoryIsOverridden = true
+        let viaEnvironment = CLIEngine.run(
+            arguments: ["update", "service", "openai", "--disabled"], environment: environment)
+        XCTAssertNotEqual(viaEnvironment.exitCode, 0)
+        XCTAssertNil(defaults.object(forKey: "showOpenAISection"))
+        // A dry run changes nothing, so it stays available for verification.
+        let dry = CLIEngine.run(
+            arguments: ["update", "service", "openai", "--disabled", "--dry-run", "--data-dir", tempDirectory.path],
+            environment: makeEnvironment())
+        XCTAssertEqual(dry.exitCode, 0)
+    }
+
     // MARK: update — argument and target errors
 
     func testUpdateUnknownServiceIsNotFound() throws {

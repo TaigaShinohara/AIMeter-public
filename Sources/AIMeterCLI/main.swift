@@ -13,15 +13,18 @@ import AIMeterCLICore
 
 let processInfo = ProcessInfo.processInfo
 let dataDirectory: URL
+var dataDirectoryIsOverridden = false
 if let override = processInfo.environment["AIMETER_CLI_DATA_DIR"], !override.isEmpty {
     dataDirectory = URL(fileURLWithPath: override)
+    dataDirectoryIsOverridden = true
 } else {
     dataDirectory = SharedStore.localUsageFileURL.deletingLastPathComponent()
 }
 let environment = CLIEnvironment(
     dataDirectory: dataDirectory,
     defaults: UserDefaults(suiteName: "com.local.AIMeter") ?? .standard,
-    preferenceDomain: "com.local.AIMeter"
+    preferenceDomain: "com.local.AIMeter",
+    dataDirectoryIsOverridden: dataDirectoryIsOverridden
 )
 
 let result = CLIEngine.run(

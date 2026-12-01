@@ -35,6 +35,7 @@ enum StoreClaudeCollector {
         var bytes = 0, entries = 0, files = 0
         var used = [Int](repeating: 0, count: 5), cost = 0.0
         var valid = 0, invalid = 0
+        var seenMessageKeys = Set<String>()
         var internalData: Data?
         func check() throws {
             guard !Task.isCancelled else { throw StoreSafeFileTree.Failure.cancelled }
@@ -106,6 +107,9 @@ enum StoreClaudeCollector {
                           let input = try? UsageNumber.count(inputValue), let output = try? UsageNumber.count(outputValue),
                           let cached = try? UsageNumber.count(usage["cache_read_input_tokens"]) else { invalid += 1; continue }
                     valid += 1
+                    // The same response can appear on several lines; count it once.
+                    if let messageID = message?["id"] as? String, let requestID = obj["requestId"] as? String,
+                       !seenMessageKeys.insert(messageID + ":" + requestID).inserted { continue }
                     let effective = try UsageNumber.sum([input, output, cached / 10])
                     for i in intervals.indices where date >= now.addingTimeInterval(-intervals[i]) {
                         used[i] = try UsageNumber.add(used[i], effective)

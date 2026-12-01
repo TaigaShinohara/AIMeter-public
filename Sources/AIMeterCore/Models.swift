@@ -770,3 +770,19 @@ extension ProviderPeriodPercentJSON {
         }
     }
 }
+
+extension CustomSubscriptionConfig {
+    /// Decodes a saved list one entry at a time so a single malformed entry
+    /// (for example a fractional or string limit) does not discard the rest.
+    /// Returns nil only when the document is not a JSON array at all.
+    public static func decodeLossyList(from data: Data) -> [CustomSubscriptionConfig]? {
+        struct Entry: Decodable {
+            let value: CustomSubscriptionConfig?
+            init(from decoder: Decoder) throws {
+                value = try? CustomSubscriptionConfig(from: decoder)
+            }
+        }
+        guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return nil }
+        return entries.compactMap(\.value)
+    }
+}

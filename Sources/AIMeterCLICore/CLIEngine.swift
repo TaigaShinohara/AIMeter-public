@@ -10,8 +10,14 @@ public struct CLIEnvironment {
     public var defaults: UserDefaults
     public var preferenceDomain: String
     public var timeZone: TimeZone
+    /// True when the data directory came from `AIMETER_CLI_DATA_DIR`. The
+    /// override moves only the data files; preferences stay the app's own,
+    /// so writes must not run against an overridden directory.
+    public var dataDirectoryIsOverridden: Bool
 
-    public init(dataDirectory: URL, defaults: UserDefaults, preferenceDomain: String, timeZone: TimeZone = .current) {
+    public init(dataDirectory: URL, defaults: UserDefaults, preferenceDomain: String, timeZone: TimeZone = .current,
+                dataDirectoryIsOverridden: Bool = false) {
+        self.dataDirectoryIsOverridden = dataDirectoryIsOverridden
         self.dataDirectory = dataDirectory
         self.defaults = defaults
         self.preferenceDomain = preferenceDomain
@@ -95,6 +101,15 @@ public enum CLIEngine {
                 }
                 guard let enabled = parsed.enabledState else {
                     throw CLIError.invalidArgument("update には --enabled か --disabled のどちらかが必要です。")
+                }
+                // --data-dir / AIMETER_CLI_DATA_DIR relocate only the data files. The
+                // preferences that update changes belong to the real app, so an
+                // overridden directory would give a false sense of isolation.
+                if (environment.dataDirectoryIsOverridden || parsed.dataDirectoryOverride != nil), !parsed.dryRun {
+                    throw CLIError.invalidArgument(
+                        "--data-dir（または AIMETER_CLI_DATA_DIR）は読み取りと --dry-run の検証用です。"
+                        + "update は実アプリの設定を変更するため、データディレクトリを差し替えた状態では実行できません。"
+                    )
                 }
                 result = try context.runUpdateService(
                     serviceID: parsed.positional[1],
