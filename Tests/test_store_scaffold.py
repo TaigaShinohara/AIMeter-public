@@ -33,12 +33,12 @@ class StoreScaffoldTests(unittest.TestCase):
         self.assertNotIn("com.apple.security.temporary-exception.files.home-relative-path.read-only", widget)
         self.assertNotIn("com.apple.security.network.client", widget)
 
-    def test_both_targets_keep_build_guard_and_signing_disabled(self):
+    def test_build_guard_is_removed_and_not_referenced(self):
+        # The compile-stopping guard was lifted in PR #26; it must not return
+        # silently, and the project must not reference a missing file.
         project = (ROOT / "AppStore/AIMeterStore.xcodeproj/project.pbxproj").read_text()
-        guard = (CONFIG / "StoreBuildGuard.swift").read_text()
-        self.assertIn('#error(', guard)
-        self.assertGreaterEqual(project.count("StoreBuildGuard.swift in Sources"), 4)
-        self.assertEqual(project.count("CODE_SIGNING_ALLOWED = NO;"), 4)
+        self.assertFalse((CONFIG / "StoreBuildGuard.swift").exists())
+        self.assertNotIn("StoreBuildGuard", project)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ class LegacyPrivacyTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_unknown_fields_and_status_never_enter_snapshot_or_stdout(self):
         path = self.root / ".ai_meter_usage.json"
         canary = "SYNTHETIC_PRIVATE_CANARY"
@@ -54,6 +55,7 @@ class LegacyPrivacyTests(unittest.TestCase):
         self.assertNotIn(str(self.root), result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_provider_keys_reject_free_text_and_preserve_generated_identifiers(self):
         permitted = ("custom", "custom_1234", "custom_abcdef", "custom_abcdef_1234", "claude_1a2b")
         rejected = ("custom_synthetic-private-canary", "claude_account-name", "grokbot_deadbeef",
