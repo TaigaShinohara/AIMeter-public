@@ -416,18 +416,11 @@ enum LocalUsageCollector {
             let windsurf = try (enabled("windsurf") ? collectWindsurf(customPath: customPaths["windsurf"], home: home, input: input) : nil)
             let cursor = try (enabled("cursor") ? collectCursor(now: now, cutoffs: cutoffs, customPath: customPaths["cursor"], home: home, input: input) : nil)
 
-            // A nil result for an enabled provider means its source was not
-            // found this time. Drop the cached row instead of re-publishing the
-            // old numbers under a fresh updatedAt as if they were current.
-            func apply(_ id: String, _ result: CustomProviderUsageJSON?) {
-                if let result { existingProviders[id] = result }
-                else if enabled(id) { existingProviders.removeValue(forKey: id) }
-            }
-            apply("claude", claude)
-            apply("grokbot", grok)
-            apply("copilot", copilot)
-            apply("windsurf", windsurf)
-            apply("cursor", cursor)
+            if let claude { existingProviders["claude"] = claude }
+            if let grok { existingProviders["grokbot"] = grok }
+            if let copilot { existingProviders["copilot"] = copilot }
+            if let windsurf { existingProviders["windsurf"] = windsurf }
+            if let cursor { existingProviders["cursor"] = cursor }
 
             var detected = detectInstalledProviders(home: home, enabledProviderIDs: enabledIDs)
             for (pid, cp) in customPaths where !cp.isEmpty && enabled(pid) {
