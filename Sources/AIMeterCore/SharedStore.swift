@@ -457,7 +457,7 @@ public enum SharedStore {
     public static func loadCustomSubscriptions(from defaults: UserDefaults) -> [CustomSubscriptionConfig] {
         let raw = defaults.string(forKey: "customSubscriptionsJSON") ?? "[]"
         guard let data = raw.data(using: .utf8),
-              let list = try? JSONDecoder().decode([CustomSubscriptionConfig].self, from: data) else {
+              let list = CustomSubscriptionConfig.decodeLossyList(from: data) else {
             return []
         }
         return list

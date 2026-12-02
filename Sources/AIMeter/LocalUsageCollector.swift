@@ -948,6 +948,10 @@ enum LocalUsageCollector {
             claudeBase = home.appendingPathComponent(".claude")
         }
 
+        // Claude Code can record the same API response on more than one line
+        // (streamed blocks, resumed sessions). Count each message/request once.
+        var seenMessageKeys = Set<String>()
+
         for dirName in [""] {
             let subDir = dirName.isEmpty ? claudeBase : claudeBase.appendingPathComponent(dirName)
 
@@ -966,6 +970,10 @@ enum LocalUsageCollector {
                     guard let dt = parseISODate(tsStr) else { return }
 
                     let msg = obj["message"] as? [String: Any]
+                    if let messageID = msg?["id"] as? String, let requestID = obj["requestId"] as? String,
+                       !seenMessageKeys.insert(messageID + ":" + requestID).inserted {
+                        return
+                    }
                     let usage = (msg?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) ?? [:]
 
                     let inp = try UsageNumber.count(usage["input_tokens"])
@@ -1327,15 +1335,20 @@ enum LocalUsageCollector {
                 throw BoundedInput.Failure.file
             }
             let controlDir = cursorAppSupport.appendingPathComponent("AgentStores/cursor_agent_stores/.control")
-            let pinsDir: URL
+            let pinsDir: URL?
             if explicitOnly {
                 pinsDir = try storeControlDirectory(at: cursorAppSupport) ?? cursorAppSupport
             } else {
                 let hasControl = appMode == S_IFDIR ? try fileInfoIfPresent(at: controlDir) != nil : false
-                pinsDir = hasControl ? controlDir : cursorAppSupport
+                // Without the control directory, the default Application Support
+                // tree holds settings and caches, not request records. Counting
+                // every .json there would report unrelated files as requests.
+                // A folder the user chose explicitly is still counted as given.
+                let userChoseFolder = !(customPath ?? "").isEmpty
+                pinsDir = hasControl ? controlDir : (userChoseFolder ? cursorAppSupport : nil)
             }
 
-            for fileURL in try input.files(at: pinsDir, includeHidden: true) {
+            for fileURL in try pinsDir.map({ try input.files(at: $0, includeHidden: true) }) ?? [] {
                 guard fileURL.pathExtension == "json" else { continue }
                 guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
                       let mdate = attrs.contentModificationDate else { continue }

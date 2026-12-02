@@ -44,6 +44,18 @@ final class StoreClaudeCollectorTests: XCTestCase {
         XCTAssertEqual(result.settings, .absent)
         XCTAssertNil(result.plan)
     }
+    func testRepeatedMessageAndRequestIdIsCountedOnce() throws {
+        func identified(_ messageID: String, _ requestID: String) -> String {
+            "{\"timestamp\":\"\(timestamp)\",\"requestId\":\"\(requestID)\",\"message\":{\"id\":\"\(messageID)\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"cache_read_input_tokens\":50}}}"
+        }
+        // The same response written twice counts once; a different request counts separately.
+        try write(logs.appendingPathComponent("projects/session.jsonl"),
+                  [identified("m1", "r1"), identified("m1", "r1"), identified("m2", "r2")].joined(separator: "\n"))
+        let result = try collect()
+        XCTAssertEqual(result.used?.monthly, 250)   // 2 distinct responses x (100 + 20 + 50/10)
+        let existing = try LocalUsageCollector.collectStoreSources(["claude.logs": logs], home: root, now: now)
+        XCTAssertEqual(result.used, existing.providers?["claude"]?.usedByPeriod)
+    }
     func testInternalSettingsPriorityAndInvalidDoesNotFallBack() throws {
         try write(settings, "{\"claudeMaxTier\":\"20x\"}")
         XCTAssertEqual(try collect(settingsSelected: true).settings, .externalValid)

@@ -1,6 +1,6 @@
 # ビルド参照
 
-- 現在の状態：**未ビルド（`AppStore/Configuration/StoreBuildGuard.swift` の `#error` によりコンパイル停止中）**
+- 現在の状態：ビルドガード（`StoreBuildGuard.swift`）は解除済み（PR #26）。最新の状態は `AppStore/README.md` を参照
 - 対象プロジェクト：`AppStore/AIMeterStore.xcodeproj`
 - 設定ファイル：`AppStore/Configuration/Store.xcconfig` + 未追跡の `AppStore/Configuration/Store.local.xcconfig`（本人が作成）
 - バージョン / ビルド番号：`1.2.0` / `1`（`project.pbxproj` より）

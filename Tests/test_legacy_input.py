@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import sys
 import unittest
 from unittest import mock
 
@@ -58,6 +59,7 @@ class LegacyInputTests(unittest.TestCase):
         name = base64.b32encode(key.encode()).decode().rstrip("=")
         return "Library/Application Support/Grok Bot/sand-client-persistence/" + name + ".blob"
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_normal_all_providers_and_atomic_snapshot(self):
         line = json.dumps(self.codex())
         self.write(".codex/sessions/2026/10/20/test.jsonl", line + "\n" + line)

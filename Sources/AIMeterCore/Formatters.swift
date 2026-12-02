@@ -82,16 +82,20 @@ public func formatRemainingTime(from epoch: Int?, now: Date = Date()) -> String?
 
     if diff <= 0 {
         return "即時リセット"
-    } else if diff < 3600 {
-        let mins = max(1, Int((diff / 60.0).rounded()))
-        return "あと\(mins)分"
-    } else if diff < 86400 {
-        let hrs = Int(diff / 3600.0)
-        let mins = Int((diff.truncatingRemainder(dividingBy: 3600.0) / 60.0).rounded())
+    }
+    // Round once, then split, so a value just under a unit boundary carries
+    // into the next unit instead of printing "1時間60分" or "1日24時間".
+    let totalMinutes = max(1, Int((diff / 60.0).rounded()))
+    if totalMinutes < 60 {
+        return "あと\(totalMinutes)分"
+    } else if totalMinutes < 1440 {
+        let hrs = totalMinutes / 60
+        let mins = totalMinutes % 60
         return mins > 0 ? "あと\(hrs)時間\(mins)分" : "あと\(hrs)時間"
     } else {
-        let days = Int(diff / 86400.0)
-        let hrs = Int((diff.truncatingRemainder(dividingBy: 86400.0) / 3600.0).rounded())
+        let totalHours = Int((diff / 3600.0).rounded())
+        let days = totalHours / 24
+        let hrs = totalHours % 24
         return hrs > 0 ? "あと\(days)日\(hrs)時間" : "あと\(days)日"
     }
 }

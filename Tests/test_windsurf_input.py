@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import sqlite3
 import tempfile
+import sys
 import unittest
 import os
 
@@ -28,6 +29,7 @@ class WindsurfInputTests(unittest.TestCase):
             connection.executescript(sql)
         return path
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_normal_table_reserved_path_and_usage(self):
         path = self.database("""
             CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value BLOB);
@@ -51,6 +53,7 @@ class WindsurfInputTests(unittest.TestCase):
             with self.assertRaises((ValueError, sqlite3.DatabaseError)):
                 collector.read_windsurf_plan(path)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_step_time_and_value_limits(self):
         path = self.database("""
             CREATE TABLE ItemTable(key TEXT,value TEXT);
@@ -70,6 +73,7 @@ class WindsurfInputTests(unittest.TestCase):
         with self.assertRaises((ValueError, sqlite3.DatabaseError)):
             collector.read_windsurf_plan(large, max_bytes=1024)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_special_files_and_invalid_counts(self):
         path = self.database("CREATE TABLE ItemTable(key TEXT,value TEXT)")
         link = self.root / "link.vscdb"
@@ -80,6 +84,7 @@ class WindsurfInputTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collector.checked_count(value)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_source_replacement_cannot_change_snapshot(self):
         path = self.database("""
             CREATE TABLE ItemTable(key TEXT,value TEXT);
@@ -92,6 +97,7 @@ class WindsurfInputTests(unittest.TestCase):
 
         self.assertEqual(collector.read_windsurf_plan(path, snapshot_ready=replace)["planName"], "Synthetic")
 
+    @unittest.skipUnless(sys.platform == "darwin", "Private snapshot storage is macOS-only")
     def test_committed_wal_is_preserved(self):
         path = self.root / "wal.vscdb"
         connection = sqlite3.connect(path)

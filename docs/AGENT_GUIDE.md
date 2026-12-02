@@ -43,7 +43,7 @@ Mac App Store 版は対象外。データが App Sandbox コンテナと App Gro
 ### データの所在と差し替え
 
 - 既定ではホーム直下の `.ai_meter_usage.json` / `.ai_meter_widget.json` と、Preferences ドメイン `com.local.AIMeter` を読む。
-- テストや検証では `--data-dir <パス>` フラグか環境変数 `AIMETER_CLI_DATA_DIR` で基準ディレクトリを差し替えられる。
+- 読み取りの検証では `--data-dir <パス>` フラグか環境変数 `AIMETER_CLI_DATA_DIR` で基準ディレクトリを差し替えられる。差し替わるのはデータファイル（利用量 JSON・冪等台帳）だけで、設定（Preferences）は常に実アプリのものを読む。そのためディレクトリを差し替えた状態の `update` は、`--dry-run` を除き拒否される（実アプリの設定を誤って変えないため）。
 - Antigravity の残量はアプリのメモリ上にのみ保持され永続化されないため、CLI では常に「未取得」の枠として返る。
 - Gemini の残量は公式クォータが無い限り「未取得（unavailable）」として返る（アプリの表示と同じ）。
 
@@ -102,7 +102,7 @@ AIMeterCLI doctor          # ファイル・設定・未設定の一覧点検
 | `--json` | 対応（既定の出力形式の明示） |
 | `--human` | 対応（人間向け整形。`--json` と併用不可） |
 | `--timeout <秒>` | 受け付ける（正の数の検証のみ。読み取りはローカルで即時に終わる） |
-| `--data-dir <パス>` | 対応（基準ディレクトリの差し替え） |
+| `--data-dir <パス>` | 対応（データファイルの基準ディレクトリの差し替え。設定は差し替わらないため、`update` は `--dry-run` のみ可） |
 | `--help` | 対応（全コマンド） |
 | `--dry-run` | `update` のみ対応（実際には変えず、変更前後の状態を返す）。冪等キーの記録もしない |
 | `--idempotency-key <キー>` | `update` のみ対応（同じキーの再実行は最初の結果を返し、二重に処理しない。記録はデータディレクトリの `.ai_meter_cli_idempotency.json`） |
