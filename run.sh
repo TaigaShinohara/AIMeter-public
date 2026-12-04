@@ -17,4 +17,4 @@ for arg in "$@"; do
 done
 export PYTHONDONTWRITEBYTECODE=1
 # The launcher explicitly permits installation; build_app.sh itself never does.
-exec python3 "${SCRIPT_DIR}/scripts/local_build.py" run --install "${OPTIONS[@]}"
+exec python3 "${SCRIPT_DIR}/scripts/local_build.py" run --install ${OPTIONS[@]+"${OPTIONS[@]}"}

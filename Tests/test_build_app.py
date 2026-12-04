@@ -158,6 +158,11 @@ class BuildAppTests(PackagingFixture, unittest.TestCase):
                                 env=environment, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(record.read_text().splitlines()[1:], ["build", "--build-number", "21"])
+        # macOS bash 3.2 treats an empty array as unbound under `set -u`.
+        result = subprocess.run(["/bin/bash", str(REPO / "run.sh")],
+                                env=environment, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(record.read_text().splitlines()[1:], ["run", "--install"])
         result = subprocess.run(["/bin/bash", str(REPO / "run.sh"), "--restart", "--build"],
                                 env=environment, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0)

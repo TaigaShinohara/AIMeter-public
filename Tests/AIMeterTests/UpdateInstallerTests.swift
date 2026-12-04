@@ -170,6 +170,27 @@ final class UpdateInstallerTests: XCTestCase {
         """#
     }
 
+    /// The handoff fixtures stub codesign, so check the shipping requirement
+    /// argument against the real tool. /bin/ls is valid but is not AIMeter:
+    /// exit 3 means codesign parsed the requirement and it was not satisfied.
+    func testInstallerRequirementIsAcceptedByRealCodesign() throws {
+        let script = UpdateInstallation.installerScript
+        let start = try XCTUnwrap(script.range(of: "-R '"))
+        let end = try XCTUnwrap(script.range(of: "'", range: start.upperBound..<script.endIndex))
+        let argument = String(script[start.upperBound..<end.lowerBound])
+        XCTAssertEqual(argument, "=" + UpdateInstallation.requirement(identifier: "com.local.AIMeter"))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--verify", "--strict", "-R", argument, "/bin/ls"]
+        process.environment = UpdateInstallation.environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 3)
+    }
+
     func testSuccessfulHandoffWaitsForParentAndPreservesPreviousWithLiteralPaths() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
