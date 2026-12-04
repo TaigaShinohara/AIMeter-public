@@ -633,7 +633,7 @@ enum UpdateInstallation {
     done
     /bin/kill -0 "$parent_pid" 2>/dev/null && { /usr/bin/printf '%s' failed >"$retained/result"; exit 1; }
     [[ -d "$destination" && ! -L "$destination" && -d "$candidate" && ! -L "$candidate" && ! -e "$previous" ]] || fail
-    /usr/bin/codesign --verify --deep --strict -R 'anchor apple generic and identifier "com.local.AIMeter" and certificate leaf[subject.OU] = "MY4L8GVM2L" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$candidate" || fail
+    /usr/bin/codesign --verify --deep --strict -R '=anchor apple generic and identifier "com.local.AIMeter" and certificate leaf[subject.OU] = "MY4L8GVM2L" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$candidate" || fail
     /usr/sbin/spctl --assess --type execute "$candidate" || fail
     current_pids=$(live_pids) || fail
     for task_pid in $current_pids; do /bin/kill -TERM "$task_pid" 2>/dev/null || true; done
