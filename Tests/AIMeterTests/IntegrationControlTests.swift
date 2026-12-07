@@ -1,5 +1,6 @@
 import XCTest
 import Security
+import AIMeterCore
 @testable import AIMeter
 
 final class IntegrationControlTests: XCTestCase {
@@ -27,6 +28,42 @@ final class IntegrationControlTests: XCTestCase {
         return UsageMonitor(defaults: defaults, startMonitoring: false,
                             apiClient: BoundedAPIClient(protocolClasses: [IntegrationControlProtocol.self]),
                             keychainOperations: keychain.operations, gcloudTokenProvider: token)
+    }
+
+    @MainActor
+    func testAPIValuesSurviveLocalReloadAndPartialFailureKeepsThemAndIsReported() async {
+        let host = monitor(ControlKeychain("synthetic-committed"))
+        await host.refreshConfiguredAPIs()
+        XCTAssertEqual(host.openaiUsedTokens, 10)
+        XCTAssertNil(host.openaiAPIError)
+
+        var local = LocalUsageData()
+        local.openaiUsedTokens = 999
+        host.applyLocalSnapshot(local)
+        XCTAssertEqual(host.openaiUsedTokens, 10, "A local reload must not flash the other source")
+        XCTAssertEqual(host.openaiStatus, "API")
+
+        // Usage succeeds but cost fails: nothing is partially replaced.
+        IntegrationControlProtocol.state.reset { request, _ in
+            request.url?.path.hasSuffix("/costs") == true
+                ? .http(403, [:])
+                : .http(200, IntegrationControlProtocol.usagePage(tokens: 500, nextPage: nil))
+        }
+        await host.refreshConfiguredAPIs()
+        XCTAssertEqual(host.openaiUsedTokens, 10)
+        XCTAssertEqual(host.openaiUsed5h, 10)
+        XCTAssertNotNil(host.openaiAPIError)
+        XCTAssertTrue(host.widgetSnapshot().updateFailed)
+        XCTAssertTrue(host.menuBarTitle.hasSuffix("要更新"))
+    }
+
+    @MainActor
+    func testMissingGcloudTokenIsReportedInsteadOfSilentlyIgnored() async {
+        let host = monitor(ControlKeychain(), openAI: false, gemini: true, token: { _, _ in nil })
+        await host.refreshConfiguredAPIs()
+        XCTAssertNotNil(host.geminiAPIError)
+        host.showGeminiSection = false
+        XCTAssertNil(host.geminiAPIError)
     }
 
     @MainActor

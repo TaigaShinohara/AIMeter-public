@@ -791,4 +791,70 @@ extension CustomSubscriptionConfig {
         guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return nil }
         return entries.compactMap(\.value)
     }
+
+    private static func rawEntries(_ document: String?) -> [Any]? {
+        guard let data = document?.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [Any]
+    }
+
+    private static func decodedEntry(_ entry: Any) -> CustomSubscriptionConfig? {
+        guard entry is [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
+        return try? JSONDecoder().decode(CustomSubscriptionConfig.self, from: data)
+    }
+
+    private static func serialized(_ entries: [Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: entries) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Encodes `list` over a previously saved document. Entries this version
+    /// cannot read stay where they were, and unknown keys of readable entries
+    /// survive, so a write never silently deletes what it did not understand.
+    public static func encodeList(_ list: [CustomSubscriptionConfig], preserving document: String?) -> String? {
+        let previous = rawEntries(document) ?? []
+        var known: [String: [String: Any]] = [:]
+        for entry in previous {
+            if let value = decodedEntry(entry), let object = entry as? [String: Any] { known[value.id] = object }
+        }
+        var result: [Any] = []
+        for item in list {
+            guard let data = try? JSONEncoder().encode(item),
+                  let encoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+            result.append((known[item.id] ?? [:]).merging(encoded) { _, new in new })
+        }
+        for (index, entry) in previous.enumerated() where decodedEntry(entry) == nil {
+            result.insert(entry, at: min(index, result.count))
+        }
+        return serialized(result)
+    }
+
+    /// Changes only one entry's enabled flag. Returns nil when the document is
+    /// not an array or holds no readable entry with that id.
+    public static func settingEnabled(_ enabled: Bool, id: String, in document: String) -> String? {
+        guard var entries = rawEntries(document),
+              let index = entries.firstIndex(where: { decodedEntry($0)?.id == id }),
+              var object = entries[index] as? [String: Any] else { return nil }
+        object["isEnabled"] = enabled
+        entries[index] = object
+        return serialized(entries)
+    }
+
+    /// A frame without a measurement or a hand-entered value has no known
+    /// remaining quota; it must not read as "100% left".
+    public func hasUsageInput(for period: LimitPeriod, live: CustomProviderUsageJSON?) -> Bool {
+        let manual: Int
+        let measured: Int?
+        let percent: Double?
+        let used = live?.usedByPeriod
+        let server = live?.serverUsedPercentByPeriod
+        switch period {
+        case .twoHours: (manual, measured, percent) = (manualUsed2h, used?.twoHours, server?.twoHours)
+        case .fiveHours: (manual, measured, percent) = (manualUsed5h, used?.fiveHours, server?.fiveHours)
+        case .daily: (manual, measured, percent) = (manualUsedDaily, used?.daily, server?.daily)
+        case .weekly: (manual, measured, percent) = (manualUsedWeekly, used?.weekly, server?.weekly)
+        case .monthly: (manual, measured, percent) = (manualUsedMonthly, used?.monthly, server?.monthly)
+        }
+        return manual > 0 || measured != nil || percent != nil
+    }
 }
