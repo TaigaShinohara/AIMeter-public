@@ -9,10 +9,12 @@ macOS 27 SDKを含むXcode、Git、Python 3.9以降を使用します。実行�
 ビルド前に実行中のビルド、メモリ、出力先の空き容量を確認します。並行ビルドを増やさず、変更の影響に応じて次を実行してください。
 
 ```sh
-swift test -j 2
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests -p 'test_*.py' -v
-git diff --check
+make verify
 ```
+
+`make verify` は差分の空白確認、App Store 用プロジェクトのソース参照照合、Python テスト、`swift test -j 2`、Store 構成（`AIMETER_APP_STORE`）の署名なし Release ビルドを順に実行します。`swift test` だけでは `#if AIMETER_APP_STORE` の側はコンパイルされません。コミット済みでcleanなcheckoutですべて通ると、そのコミットの成功記録を `.build/verification/` に残します。作業中にテストだけを回すときは `make test` を使います。
+
+`Sources/AIMeter` や `Sources/AIMeterWidgetExtension` にファイルを追加・削除した場合は、`AppStore/AIMeterStore.xcodeproj` の参照も更新してください。
 
 テスト入力は一時ディレクトリの合成データと専用UserDefaultsを使います。個人ログ、会話本文、利用量JSON、既存APIキーをfixtureにしないでください。実Antigravityの接続テストは通常実行ではスキップし、明示的に実接続を確認する場合だけ有効にします。
 

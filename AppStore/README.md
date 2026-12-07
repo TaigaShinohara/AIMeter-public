@@ -2,7 +2,23 @@
 
 このプロジェクトは AIMeter の Mac App Store 版の構成です。コンパイルを停止していたビルドガード（`StoreBuildGuard.swift`）は、実署名・Sandbox での実証が完了したため解除済みです（PR #26）。Store ターゲットは Release 構成でビルドできることを確認済みです。配布と審査提出は、手順書04の承認ゲートに従って別途進めます。GitHub 配布用のビルド手順とは独立しています。
 
-本体と Widget は既存の Swift ソースとローカル Swift Package の共通モジュールを参照します。識別子は確定し、Apple Developer へ登録済みです：本体 `com.taigashinohara.aimeter`、Widget `com.taigashinohara.aimeter.widget`、App Group `group.com.taigashinohara.aimeter`、Keychain Service `com.taigashinohara.aimeter`、URL Scheme `aimeter-store`。値は `Configuration/Store.xcconfig` で管理し、Team ID を含むローカル値は Git 管理外の `Store.local.xcconfig` に置きます。既存ファイルや秘密情報を Git へ含めないでください。
+本体と Widget は既存の Swift ソースとローカル Swift Package の共通モジュールを参照します。識別子は確定し、Apple Developer へ登録済みです。
+
+`Configuration/Store.xcconfig` の値は意図的にすべて空です。署名して実行・配布するには、Git 管理外の `Configuration/Store.local.xcconfig` を作り、次の7項目をすべて設定します。
+
+| キー | 値・条件 |
+| --- | --- |
+| `AIMETER_STORE_APP_BUNDLE_ID` | `com.taigashinohara.aimeter` |
+| `AIMETER_STORE_WIDGET_BUNDLE_ID` | `com.taigashinohara.aimeter.widget` |
+| `AIMETER_STORE_DEVELOPMENT_TEAM` | 自分の10桁の Team ID |
+| `AIMETER_STORE_APP_GROUP` | `group.com.taigashinohara.aimeter`（`group.` または Team ID で始まる） |
+| `AIMETER_STORE_KEYCHAIN_SERVICE` | `com.taigashinohara.aimeter`（直接配布版の `com.local.AIMeter` は不可） |
+| `AIMETER_STORE_WIDGET_KIND` | Store 版専用の識別子。例 `com.taigashinohara.aimeter.widget`（`com.local.AIMeter.widget` は不可） |
+| `AIMETER_STORE_URL_SCHEME` | `aimeter-store`（英字で始まり、`aimeter` は不可） |
+
+Team ID 以外の5つの識別子の条件に反する値や空欄があると、起動時の配布設定の検証が失敗します。Team ID は署名に必要です。
+
+ローカル検証はリポジトリのルートで `make verify` を実行します。署名なしの Release ビルド（合成の識別子を使い、`Store.local.xcconfig` に依存しません）と、Xcode プロジェクトのソース参照の照合を含みます。参照の照合だけなら `python3 scripts/check_store_project.py` です。
 
 権限ファイルには sandbox、ユーザー選択の読取、ブックマーク、通信、App Group を記載しています。従来版との Keychain、Widget、共有ファイル、更新処理の分離は成立しており、実署名（TeamIdentifier 付き）・Sandbox・App Group 共有領域への Widget スナップショット保存は 2026-11-17 に実証済みです。読み取り元フォルダの選択は、同一性記録と対で保存する security-scoped bookmark で行い、アクセス時は二段照合でフォルダのすり替えを検知します。収集の接続は Codex / Claude / Copilot / Gemini の縦切りまで完了しています（設計は docs/STORE_CONNECTION_DESIGN.md）。
 
