@@ -299,35 +299,40 @@ public enum ServiceUsageBuilder {
                 usedTokens: max(subscription.manualUsed2h, used2h),
                 limitTokens: subscription.limit2h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.twoHours,
-                resetTimestamp: live?.resetAtByPeriod?.twoHours
+                resetTimestamp: live?.resetAtByPeriod?.twoHours,
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .twoHours, live: live)
             ),
             PeriodUsageMetric(
                 period: .fiveHours,
                 usedTokens: max(subscription.manualUsed5h, used5h),
                 limitTokens: subscription.limit5h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.fiveHours,
-                resetTimestamp: live?.resetAtByPeriod?.fiveHours
+                resetTimestamp: live?.resetAtByPeriod?.fiveHours,
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .fiveHours, live: live)
             ),
             PeriodUsageMetric(
                 period: .daily,
                 usedTokens: max(subscription.manualUsedDaily, usedDaily),
                 limitTokens: subscription.limitDaily,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.daily,
-                resetTimestamp: live?.resetAtByPeriod?.daily
+                resetTimestamp: live?.resetAtByPeriod?.daily,
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .daily, live: live)
             ),
             PeriodUsageMetric(
                 period: .weekly,
                 usedTokens: max(subscription.manualUsedWeekly, usedWeekly),
                 limitTokens: subscription.limitWeekly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.weekly,
-                resetTimestamp: live?.resetAtByPeriod?.weekly
+                resetTimestamp: live?.resetAtByPeriod?.weekly,
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .weekly, live: live)
             ),
             PeriodUsageMetric(
                 period: .monthly,
                 usedTokens: max(subscription.manualUsedMonthly, usedMonthly),
                 limitTokens: subscription.limitMonthly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.monthly,
-                resetTimestamp: live?.resetAtByPeriod?.monthly
+                resetTimestamp: live?.resetAtByPeriod?.monthly,
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .monthly, live: live)
             )
         ]
         let filtered = all.filter { $0.period.map { subscription.isPeriodEnabled($0) } ?? false }

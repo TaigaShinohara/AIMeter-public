@@ -428,7 +428,7 @@ public struct CLIContext {
             ))
         } else if let data = try? BoundedInput().data(at: widgetFileURL),
                   (try? JSONSerialization.jsonObject(with: data)) != nil {
-            if (try? JSONDecoder().decode(AIMeterWidgetSnapshot.self, from: data)) == nil {
+            if (try? SharedStore.readWidgetSnapshot(at: widgetFileURL)) == nil {
                 checks.append(DoctorCheck(
                     id: "widget_file", status: .error,
                     message: "ウィジェット共有ファイルはありますが、形式の検証に失敗しました（破損の可能性があります）。",

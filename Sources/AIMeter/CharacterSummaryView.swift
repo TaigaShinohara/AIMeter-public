@@ -34,7 +34,8 @@ struct CharacterSummaryContent: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             LiquidBallView(contrast: contrast, colorScheme: colorScheme,
-                           reduceTransparency: reduceTransparency, motionEnabled: motionEnabled)
+                           reduceTransparency: reduceTransparency, motionEnabled: motionEnabled,
+                           message: highlight.message)
                 .frame(width: 48, height: 54)
                 .padding(.top, 7)
                 .help("LiquidBall（リボ）")
@@ -82,17 +83,27 @@ struct CharacterSummaryContent: View {
 }
 
 /// Only the character updates each frame; the message and layout remain still.
+/// It moves briefly when it appears, when the message changes and on hover,
+/// then rests, so an open window does not redraw at 30 fps forever.
 private struct LiquidBallView: View {
     let contrast: ColorSchemeContrast
     let colorScheme: ColorScheme
     let reduceTransparency: Bool
     let motionEnabled: Bool
     @State private var isWindowVisible = false
-    @State private var startedAt = Date()
+    @State private var startedAt: Date?
+    let message: String
+
+    /// Two float cycles; both blinks finish and the ball lands at rest.
+    private static let burst: TimeInterval = 9.6
+
+    private func restart() {
+        if motionEnabled && isWindowVisible && startedAt == nil { startedAt = Date() }
+    }
 
     var body: some View {
         ZStack {
-            if motionEnabled && isWindowVisible {
+            if motionEnabled && isWindowVisible, let startedAt {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                     LiquidBallArtwork(contrast: contrast, colorScheme: colorScheme,
                                       reduceTransparency: reduceTransparency,
@@ -101,19 +112,28 @@ private struct LiquidBallView: View {
                 }
             } else {
                 LiquidBallArtwork(contrast: contrast, colorScheme: colorScheme,
-                                  reduceTransparency: reduceTransparency, motion: .rest)
+                                  reduceTransparency: reduceTransparency,
+                                  isInteractive: motionEnabled, motion: .rest)
             }
         }
         .background {
             if motionEnabled {
                 CharacterVisibilityReader { visible in
                     if visible && !isWindowVisible { startedAt = Date() }
+                    if !visible { startedAt = nil }
                     isWindowVisible = visible
                 }
             }
         }
         .onChange(of: motionEnabled) { _, enabled in
             if enabled { startedAt = Date() }
+        }
+        .onChange(of: message) { _, _ in restart() }
+        .onHover { if $0 { restart() } }
+        .task(id: startedAt) {
+            guard startedAt != nil else { return }
+            try? await Task.sleep(nanoseconds: UInt64(Self.burst * 1_000_000_000))
+            if !Task.isCancelled { startedAt = nil }
         }
         .onDisappear { isWindowVisible = false }
     }
