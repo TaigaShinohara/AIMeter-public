@@ -583,6 +583,9 @@ private struct ServicesSettingsView: View {
                     Text("Cloud Monitoring から Gemini 利用量を同期する場合のみ入力してください。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !monitor.gcpProjectId.isEmpty, let reason = GcloudEnvironment.unavailableReason() {
+                        Text(reason).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    }
                 }
             }
             #endif

@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import AIMeter
 
@@ -196,10 +197,37 @@ final class AppUpdaterTests: XCTestCase {
     }
     private var entries: [Entry] { UpdateArchive.payload.sorted().map { Entry(name: "AIMeter.app/" + $0) } }
 
-    func testArchiveAcceptsOnlyCompleteKnownDistributionPayload() throws {
+    func testArchiveAcceptsAddedBundleResources() throws {
+        let added = ["Contents/Resources/new.json", "Contents/Resources/ja.lproj/", "Contents/Resources/ja.lproj/Localizable.strings",
+                     "Contents/PlugIns/AIMeterWidget.appex/Contents/Resources/art.png"]
+        XCTAssertNoThrow(try UpdateArchive.validate(archive(entries + added.map {
+            Entry(name: "AIMeter.app/" + $0, mode: $0.hasSuffix("/") ? 0o040755 : 0o100644)
+        })))
+    }
+
+    func testArchiveRefusesUnsafeOrNonResourceAdditions() throws {
+        for path in ["Contents/MacOS/helper", "Contents/Frameworks/x.dylib", "Contents/PlugIns/Other.appex/Contents/Resources/x",
+                     "Contents/Resources/../MacOS/AIMeter", "Contents/Resources//x", "Contents/Resources/.hidden",
+                     "Contents/Resources/*", "Contents/Resources/a?b", "Contents/Resources/[a]", "Contents/Resources/a\\b",
+                     "Contents/Resources/license", "Contents/Resources/1/2/3/4/5/6/7/8/9"] {
+            XCTAssertThrowsError(try UpdateArchive.validate(archive(entries + [Entry(name: "AIMeter.app/" + path)])), path)
+        }
+        XCTAssertThrowsError(try UpdateArchive.validate(archive(entries
+            + [Entry(name: "AIMeter.app/Contents/Resources/link", mode: 0o120777)])))
+    }
+
+    func testUpdateRequestsUseSystemProxyAndNoStoredCredentials() {
+        for configuration in [UpdateHTTPClient.configuration(), BoundedAPIClient.configuration(duration: 5)] {
+            XCTAssertNil(configuration.connectionProxyDictionary)
+            XCTAssertNil(configuration.urlCredentialStorage)
+            XCTAssertNil(configuration.httpCookieStorage)
+        }
+    }
+
+    func testArchiveRequiresTheCompleteCorePayload() throws {
         XCTAssertNoThrow(try UpdateArchive.validate(archive(entries)))
         XCTAssertThrowsError(try UpdateArchive.validate(archive(Array(entries.dropLast()))))
-        XCTAssertThrowsError(try UpdateArchive.validate(archive(entries + [Entry(name: "AIMeter.app/Contents/Resources/unexpected")])) )
+        XCTAssertThrowsError(try UpdateArchive.validate(archive(entries + [Entry(name: "AIMeter.app/Contents/unexpected")])))
     }
 
     func testArchiveRejectsSymlinksTraversalDuplicatesAndLocalHeaderMismatch() throws {
@@ -229,6 +257,10 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertTrue(requirement.contains("MY4L8GVM2L"))
         XCTAssertTrue(requirement.contains("identifier \"com.local.AIMeter\""))
         XCTAssertTrue(requirement.contains("1.2.840.113635.100.6.1.13"))
+        XCTAssertTrue(requirement.hasSuffix(" and notarized"))
+        XCTAssertFalse(UpdateInstallation.requirement(identifier: "com.local.AIMeter.widget").contains("notarized"))
+        var compiled: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(requirement as CFString, [], &compiled), errSecSuccess)
     }
 
     func testPublishedArchiveAndSignatureWhenFixtureIsProvided() async throws {

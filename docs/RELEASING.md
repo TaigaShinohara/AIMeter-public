@@ -76,6 +76,12 @@ Widget登録もしません。`build.log` にビルド結果を保存します�
 既存bundleの残留物を取り込まず、署名前後のファイル集合と、ZIP内のpath・bytes・modeをmanifestに照合します。
 署名・公証に必要な既知のCodeResourcesとticketは保持し、Finder metadataやAppleDoubleをZIPへ追加しません。
 
+アプリ内更新は、本体・Widgetの実行ファイル、Info.plist、署名、アイコン、LICENSEを必須とし、
+追加のファイルは両者の `Contents/Resources/` 配下だけを受け入れます（隠しファイル、`* ? [ ] \` を含む名前、
+ASCII以外の名前は不可）。リソースを追加する場合は `scripts/app_bundle.py` の一覧にも加えてください。
+この規則を含まない旧版は固定の一覧しか受け入れないため、利用者へこの版が行き渡る前にリソースを追加すると、
+旧版からはアプリ内更新できません。本体の署名要件には `notarized` を含むため、公証していないZIPは受け入れません。
+
 ## 署名・公証
 
 ```sh

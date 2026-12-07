@@ -40,6 +40,52 @@ final class BoundedIntegrationsTests: XCTestCase {
         XCTAssertNotNil(ExecutableTrust.executable(at: link.path))
     }
 
+    func testAdminGroupWritableHomebrewLayoutIsTrustedButNothingWider() throws {
+        let file = try executable("brew/bin/gcloud")
+        let bin = file.deletingLastPathComponent()
+        var info = stat()
+        XCTAssertEqual(lstat(bin.path, &info), 0)
+        XCTAssertEqual(chmod(bin.path, 0o775), 0)
+        // Treat the fixture's own group as admin so no group change is needed.
+        XCTAssertNotNil(ExecutableTrust.executable(at: file.path, adminGID: info.st_gid))
+        guard case .failure(let rejection) = ExecutableTrust.checkExecutable(file.path, adminGID: info.st_gid &+ 1) else {
+            return XCTFail("Another group's write access must be refused")
+        }
+        XCTAssertTrue(rejection.path.hasSuffix("brew/bin"))
+        XCTAssertTrue(rejection.reason.contains("グループ"))
+        XCTAssertEqual(chmod(bin.path, 0o777), 0)
+        XCTAssertNil(ExecutableTrust.executable(at: file.path, adminGID: info.st_gid))
+    }
+
+    func testUnavailableGcloudExplainsWhy() throws {
+        let missing = root.appendingPathComponent("none/gcloud").path
+        XCTAssertTrue(try XCTUnwrap(GcloudEnvironment.unavailableReason(home: root.path, inherited: [:], candidates: [missing]))
+            .contains("見つかりません"))
+        let file = try executable()
+        XCTAssertNil(GcloudEnvironment.unavailableReason(home: root.path, inherited: [:], candidates: [file.path]))
+        XCTAssertTrue(try XCTUnwrap(GcloudEnvironment.unavailableReason(
+            home: root.path, inherited: ["GOOGLE_APPLICATION_CREDENTIALS": "/synthetic"], candidates: [file.path]))
+            .contains("GOOGLE_APPLICATION_CREDENTIALS"))
+        XCTAssertEqual(chmod(file.path, 0o702), 0)
+        XCTAssertTrue(try XCTUnwrap(GcloudEnvironment.unavailableReason(home: root.path, inherited: [:], candidates: [file.path]))
+            .contains("すべてのユーザー"))
+    }
+
+    func testProcessSignatureCheckIsCachedPerProcessInstance() throws {
+        let cache = VerifiedProcessCache()
+        var checks = 0
+        func identity(start: UInt64) -> LocalSocketIdentity.ProcessIdentity {
+            .init(pid: 42, uid: 501, startSeconds: start, startMicroseconds: 0)
+        }
+        struct Refused: Error {}
+        XCTAssertThrowsError(try cache.verify(identity(start: 1)) { checks += 1; throw Refused() })
+        cache.verify(identity(start: 1)) { checks += 1 }
+        cache.verify(identity(start: 1)) { checks += 1 }
+        XCTAssertEqual(checks, 2)
+        cache.verify(identity(start: 2)) { checks += 1 }
+        XCTAssertEqual(checks, 3)
+    }
+
     func testACLWriteGrantIsRejectedEvenWithPrivateMode() throws {
         let file = try executable()
         let process = Process()
