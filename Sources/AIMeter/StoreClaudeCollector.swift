@@ -35,11 +35,15 @@ enum StoreClaudeCollector {
         var bytes = 0, entries = 0, files = 0
         var used = [Int](repeating: 0, count: 5), cost = 0.0
         var valid = 0, invalid = 0
-        // Streaming repeats a response with growing usage; keep its latest values.
         struct Response { let date: Date; let output: Int; let effective: Int; let cost: Double }
+        // One file's records are merged only after the file is accepted.
+        var staged: [(key: String?, response: Response)] = []
+        var stagedValid = 0, stagedInvalid = 0
+        // Streaming repeats a response with growing usage; keep its latest values.
         var responses: [String: Response] = [:]
         var unkeyed: [Response] = []
         var internalData: Data?
+        var visitingSettings = false
         func check() throws {
             guard !Task.isCancelled else { throw StoreSafeFileTree.Failure.cancelled }
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw StoreSafeFileTree.Failure.limit }
@@ -80,56 +84,80 @@ enum StoreClaudeCollector {
                 guard files < limits.tree.files else { throw StoreSafeFileTree.Failure.limit }; files += 1
             }, visitFile: { path, metadata, next in
                 let isSettings = path == [".claude.json"]
+                visitingSettings = isSettings
                 if isSettings {
                     guard let expectedInternal, metadata.device == UInt64(truncatingIfNeeded: expectedInternal.st_dev),
                           metadata.inode == UInt64(expectedInternal.st_ino) else { throw StoreSafeFileTree.Failure.invalidEntry }
                 }
-                var data = Data()
-                while true {
+                func budgeted() throws -> Data {
                     try check()
                     let chunk = try next()
-                    if chunk.isEmpty { break }
                     try budget(chunk.count)
-                    if isSettings && chunk.count > limits.jsonBytes - data.count { throw StoreSafeFileTree.Failure.limit }
-                    data.append(chunk)
+                    return chunk
                 }
-                if isSettings { internalData = data; return }
-                for line in data.split(separator: 10, omittingEmptySubsequences: false) {
-                    try check()
-                    guard line.count <= limits.tree.lineBytes, line.count <= limits.jsonBytes else { throw StoreSafeFileTree.Failure.limit }
-                    if line.isEmpty { continue }
-                    guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { invalid += 1; continue }
-                    let message = obj["message"] as? [String: Any]
-                    guard let usageValue = message?["usage"] ?? obj["usage"] else { continue }
-                    guard let usage = usageValue as? [String: Any] else { invalid += 1; continue }
-                    guard let timestamp = (obj["timestamp"] as? String) ?? (obj["createdAt"] as? String),
-                          let date = LocalUsageCollector.parseISODate(timestamp),
-                          let inputValue = usage["input_tokens"], !(inputValue is NSNull),
-                          let outputValue = usage["output_tokens"], !(outputValue is NSNull),
-                          !(usage["cache_read_input_tokens"] is NSNull),
-                          let input = try? UsageNumber.count(inputValue), let output = try? UsageNumber.count(outputValue),
-                          let cached = try? UsageNumber.count(usage["cache_read_input_tokens"]),
-                          let write = try? UsageNumber.count(usage["cache_creation_input_tokens"]),
-                          let long = try? UsageNumber.count((usage["cache_creation"] as? [String: Any])?["ephemeral_1h_input_tokens"])
-                    else { invalid += 1; continue }
-                    valid += 1
-                    let response = Response(date: date, output: output,
-                        effective: try UsageNumber.sum([input, output, write, cached / 10]),
-                        cost: LocalUsageCollector.claudeCostUSD(input: input, cacheRead: cached, cacheWrite: write,
-                                                                oneHourWrite: long, output: output))
-                    if let messageID = message?["id"] as? String, let requestID = obj["requestId"] as? String {
-                        let key = messageID + ":" + requestID
-                        if let old = responses[key], (old.output, old.effective) >= (response.output, response.effective) { continue }
-                        responses[key] = response
-                    } else {
-                        unkeyed.append(response)
+                if isSettings {
+                    var data = Data()
+                    while true {
+                        let chunk = try budgeted()
+                        if chunk.isEmpty { break }
+                        if chunk.count > limits.jsonBytes - data.count { throw StoreSafeFileTree.Failure.limit }
+                        data.append(chunk)
                     }
+                    internalData = data
+                    return
+                }
+                staged = []; stagedValid = 0; stagedInvalid = 0
+                try StoreSafeFileTree.readLines(nextChunk: budgeted,
+                    limit: min(limits.tree.lineBytes, limits.jsonBytes), markers: ["\"usage\""],
+                    oversized: { containsUsage in if containsUsage { stagedInvalid += 1 } },
+                    body: { line in
+                        try check()
+                        if line.isEmpty { return }
+                        guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { stagedInvalid += 1; return }
+                        let message = obj["message"] as? [String: Any]
+                        guard let usageValue = message?["usage"] ?? obj["usage"] else { return }
+                        guard let usage = usageValue as? [String: Any] else { stagedInvalid += 1; return }
+                        guard let timestamp = (obj["timestamp"] as? String) ?? (obj["createdAt"] as? String),
+                              let date = LocalUsageCollector.parseISODate(timestamp),
+                              let inputValue = usage["input_tokens"], !(inputValue is NSNull),
+                              let outputValue = usage["output_tokens"], !(outputValue is NSNull),
+                              !(usage["cache_read_input_tokens"] is NSNull),
+                              let input = try? UsageNumber.count(inputValue), let output = try? UsageNumber.count(outputValue),
+                              let cached = try? UsageNumber.count(usage["cache_read_input_tokens"]),
+                              let write = try? UsageNumber.count(usage["cache_creation_input_tokens"]),
+                              let long = try? UsageNumber.count((usage["cache_creation"] as? [String: Any])?["ephemeral_1h_input_tokens"])
+                        else { stagedInvalid += 1; return }
+                        stagedValid += 1
+                        let response = Response(date: date, output: output,
+                            effective: try UsageNumber.sum([input, output, write, cached / 10]),
+                            cost: LocalUsageCollector.claudeCostUSD(input: input, cacheRead: cached, cacheWrite: write,
+                                                                    oneHourWrite: long, output: output))
+                        var key: String?
+                        if let messageID = message?["id"] as? String, let requestID = obj["requestId"] as? String {
+                            key = messageID + ":" + requestID
+                        }
+                        staged.append((key, response))
+                    })
+            }, finishFile: { accepted in
+                defer { staged = []; stagedValid = 0; stagedInvalid = 0; visitingSettings = false }
+                // A settings file rewritten during the read is not a bad log.
+                if visitingSettings { if !accepted { internalData = nil }; return }
+                guard accepted else { invalid += 1; return }
+                valid += stagedValid
+                invalid += stagedInvalid
+                for (key, response) in staged {
+                    guard let key else { unkeyed.append(response); continue }
+                    if let old = responses[key], (old.output, old.effective) >= (response.output, response.effective) { continue }
+                    responses[key] = response
                 }
             })
             let after = try inspectInternal(logsFD)
             switch (expectedInternal, after) {
             case (nil, nil): break
-            case let (a?, b?) where same(a, b) && internalData != nil: break
+            // Claude Code rewrites its settings while running. The logs stay
+            // usable; the changed settings are reported as invalid.
+            case let (a?, b?) where b.st_mode & S_IFMT == S_IFREG:
+                if !same(a, b) { internalData = nil }
             default: throw StoreSafeFileTree.Failure.invalidEntry
             }
         } else { expectedInternal = nil }

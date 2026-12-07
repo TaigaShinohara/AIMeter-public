@@ -8,13 +8,15 @@ import Darwin
 /// The visitor reads selected files from borrowed descriptors without reopening paths.
 enum StoreSafeFileTree {
     struct Limits {
-        var entries = 10_000
+        // Same order of magnitude as the direct collector's `BoundedInput`:
+        // real agent logs reach hundreds of megabytes.
+        var entries = 100_000
         var depth = 32
         var files = 5_000
-        var fileBytes = 8 * 1024 * 1024
-        var totalBytes = 64 * 1024 * 1024
+        var fileBytes = 128 * 1024 * 1024
+        var totalBytes = 1024 * 1024 * 1024
         var lineBytes = 1024 * 1024
-        var seconds: TimeInterval = 30
+        var seconds: TimeInterval = 60
     }
 
     struct File: Equatable {
@@ -58,7 +60,8 @@ enum StoreSafeFileTree {
                      onEntry: () throws -> Void = {},
                      onFile: () throws -> Void = {},
                      beforeOpen: ([String]) throws -> Void = { _ in },
-                     visitFile: (([String], Metadata, () throws -> Data) throws -> Void)? = nil) throws -> [File] {
+                     visitFile: (([String], Metadata, () throws -> Data) throws -> Void)? = nil,
+                     finishFile: ((_ accepted: Bool) throws -> Void)? = nil) throws -> [File] {
         guard limits.entries > 0, limits.depth >= 0,
               limits.files > 0, limits.fileBytes >= 0, limits.totalBytes >= 0, limits.lineBytes >= 0,
               limits.seconds > 0, limits.seconds.isFinite else { throw Failure.invalidRoot }
@@ -125,7 +128,11 @@ enum StoreSafeFileTree {
                 try onEntry()
                 let path = components + [name]
                 var observed = stat()
-                guard fstatat(directoryFD, name, &observed, AT_SYMLINK_NOFOLLOW) == 0 else { throw Failure.io }
+                if fstatat(directoryFD, name, &observed, AT_SYMLINK_NOFOLLOW) != 0 {
+                    // An entry removed while listing is not a failed scan.
+                    if finishFile != nil, errno == ENOENT { continue }
+                    throw Failure.io
+                }
                 let mode = observed.st_mode & S_IFMT
                 if mode == S_IFLNK { continue }
                 guard mode == S_IFDIR || mode == S_IFREG else { continue }
@@ -141,6 +148,10 @@ enum StoreSafeFileTree {
                 try check()
                 let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (mode == S_IFDIR ? O_DIRECTORY : 0)
                 let childFD = openat(directoryFD, name, flags)
+                if childFD < 0, finishFile != nil, mode == S_IFREG, errno == ENOENT {
+                    try finishFile?(false)
+                    continue
+                }
                 guard childFD >= 0 else { throw Failure.io }
                 defer { Darwin.close(childFD) }
                 var actual = stat()
@@ -153,6 +164,12 @@ enum StoreSafeFileTree {
                 if mode == S_IFDIR {
                     try scan(childFD, components: path)
                 } else {
+                    // With `finishFile`, one oversized file is left out and
+                    // reported instead of failing the whole selection.
+                    if let finishFile, actual.st_size > Int64(limits.fileBytes) {
+                        try finishFile(false)
+                        continue
+                    }
                     guard actual.st_size >= 0, actual.st_size <= Int64(limits.fileBytes) else { throw Failure.limit }
                     // Refuse the whole selected file before reading when the
                     // remaining shared byte budget cannot contain it.
@@ -174,31 +191,52 @@ enum StoreSafeFileTree {
                         guard count >= 0 else { throw Failure.io }
                         // An early EOF means the observed file could not be
                         // consumed as advertised; do not return a complete result.
-                        if count == 0 { throw Failure.invalidEntry }
+                        if count == 0 {
+                            guard finishFile != nil else { throw Failure.invalidEntry }
+                            reachedEOF = true
+                            return Data()
+                        }
                         guard count <= limits.fileBytes - consumed,
                               count <= limits.totalBytes - totalBytes else { throw Failure.limit }
                         consumed += count
                         totalBytes += count
                         return Data(buffer.prefix(count))
                     }
-                    if let visitFile {
-                        try visitFile(path, Metadata(actual), nextChunk)
-                        guard reachedEOF else { throw Failure.invalidEntry }
+                    // A live log keeps growing while it is read. The bytes
+                    // present at open stay valid when the file only grew:
+                    // same entity, longer, and the snapshot's tail untouched.
+                    var tail = Data()
+                    func isUnchangedOrAppended() -> Bool {
                         var after = stat()
-                        guard fstat(childFD, &after) == 0, Metadata(after) == Metadata(actual) else {
-                            throw Failure.invalidEntry
+                        guard fstat(childFD, &after) == 0 else { return false }
+                        if Metadata(after) == Metadata(actual) { return true }
+                        guard after.st_dev == actual.st_dev, after.st_ino == actual.st_ino,
+                              after.st_mode == actual.st_mode, after.st_size > actual.st_size else { return false }
+                        var buffer = [UInt8](repeating: 0, count: tail.count)
+                        let count = buffer.withUnsafeMutableBytes {
+                            pread(childFD, $0.baseAddress, $0.count, actual.st_size - off_t(tail.count))
                         }
+                        return count == tail.count && Data(buffer) == tail
+                    }
+                    func trackedChunk() throws -> Data {
+                        let chunk = try nextChunk()
+                        if !chunk.isEmpty { tail = Data((tail + chunk.suffix(64)).suffix(64)) }
+                        return chunk
+                    }
+                    if let visitFile {
+                        try visitFile(path, Metadata(actual), trackedChunk)
+                        guard reachedEOF else { throw Failure.invalidEntry }
+                        let accepted = isUnchangedOrAppended()
+                        if let finishFile { try finishFile(accepted) }
+                        else if !accepted { throw Failure.invalidEntry }
                     } else {
                         var data = Data()
                         while true {
-                            let chunk = try nextChunk()
+                            let chunk = try trackedChunk()
                             if chunk.isEmpty { break }
                             data.append(chunk)
                         }
-                        var after = stat()
-                        guard fstat(childFD, &after) == 0, Metadata(after) == Metadata(actual) else {
-                            throw Failure.invalidEntry
-                        }
+                        guard isUnchangedOrAppended() else { throw Failure.invalidEntry }
                         result.append(File(components: path, data: data))
                     }
                 }
@@ -207,5 +245,62 @@ enum StoreSafeFileTree {
 
         try scan(rootFD, components: [])
         return result.sorted { $0.components.lexicographicallyPrecedes($1.components) }
+    }
+
+    /// Splits one borrowed file into lines without holding the whole file.
+    /// A line over `limit` is dropped and reported with whether it carried one
+    /// of the markers, so a huge unrelated record cannot fail the scan. A final
+    /// unterminated JSON object that does not parse is a record still being
+    /// written and is ignored.
+    static func readLines(nextChunk: () throws -> Data, limit: Int, markers: [String] = [],
+                          oversized: (_ containsMarker: Bool) throws -> Void,
+                          body: (Data) throws -> Void) throws {
+        guard limit > 0 else { throw Failure.limit }
+        let needles = markers.map { Data($0.utf8) }
+        let overlap = max(0, (needles.map(\.count).max() ?? 0) - 1)
+        var pending = Data()
+        var tooLong = false, matched = false
+        var markerTail = Data()
+        func consume(_ bytes: Data) {
+            if !tooLong, bytes.count <= limit - pending.count {
+                pending.append(bytes)
+                return
+            }
+            if !tooLong {
+                tooLong = true
+                markerTail = pending
+                pending = Data()
+                matched = needles.contains { markerTail.range(of: $0) != nil }
+                markerTail = Data(markerTail.suffix(overlap))
+            }
+            var search = markerTail
+            search.append(bytes)
+            if !matched { matched = needles.contains { search.range(of: $0) != nil } }
+            markerTail = Data(search.suffix(overlap))
+        }
+        func deliver(terminated: Bool) throws {
+            defer {
+                pending.removeAll(keepingCapacity: true)
+                markerTail = Data()
+                tooLong = false
+                matched = false
+            }
+            if tooLong { try oversized(matched); return }
+            if !terminated, pending.first == UInt8(ascii: "{"), pending.last != UInt8(ascii: "}"),
+               (try? JSONSerialization.jsonObject(with: pending)) == nil { return }
+            try body(pending)
+        }
+        while true {
+            let chunk = try nextChunk()
+            if chunk.isEmpty { break }
+            var start = chunk.startIndex
+            while let end = chunk[start...].firstIndex(of: 10) {
+                consume(chunk[start..<end])
+                try deliver(terminated: true)
+                start = end + 1
+            }
+            if start < chunk.endIndex { consume(chunk[start...]) }
+        }
+        if tooLong || !pending.isEmpty { try deliver(terminated: false) }
     }
 }

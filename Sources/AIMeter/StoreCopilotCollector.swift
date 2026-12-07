@@ -37,6 +37,8 @@ enum StoreCopilotCollector {
         var validMessages = 0, validCheckpoints = 0, invalid = 0
         var checkpoints: [Checkpoint] = []
         var timestampCount = 0, indeterminate = 0
+        // One file's totals are rolled back when the file is not accepted.
+        var saved = (counts, validMessages, validCheckpoints, invalid, checkpoints, timestampCount, indeterminate)
         _ = try StoreSafeFileTree.read(rootDirectoryFD: rootFD, limits: limits.tree,
             includeFile: { path, metadata in
                 path.last == "events.jsonl" && metadata.modificationTime >= cutoff
@@ -44,7 +46,7 @@ enum StoreCopilotCollector {
                 guard let name = path.last else { return false }
                 return !name.hasPrefix(".")
             }, visitFile: { _, _, nextChunk in
-                var pending = Data()
+                saved = (counts, validMessages, validCheckpoints, invalid, checkpoints, timestampCount, indeterminate)
                 var values: [Date: Double] = [:]
                 var conflicts: Set<Date> = []
                 var latestDate: Date?
@@ -78,30 +80,20 @@ enum StoreCopilotCollector {
                     }
                     if latestDate == nil || date > latestDate! { latestDate = date }
                 }
-                func append(_ bytes: Data) throws {
-                    guard bytes.count <= limits.tree.lineBytes - pending.count,
-                          bytes.count <= limits.jsonBytes - pending.count else { throw StoreSafeFileTree.Failure.limit }
-                    pending.append(bytes)
-                }
-                while true {
-                    let chunk = try nextChunk()
-                    if chunk.isEmpty { break }
-                    var start = chunk.startIndex
-                    while let end = chunk[start...].firstIndex(of: 10) {
-                        try append(chunk[start..<end])
-                        try accept(pending)
-                        pending.removeAll(keepingCapacity: true)
-                        start = end + 1
-                    }
-                    if start < chunk.endIndex { try append(chunk[start...]) }
-                }
-                if !pending.isEmpty { try accept(pending) }
+                try StoreSafeFileTree.readLines(nextChunk: nextChunk,
+                    limit: min(limits.tree.lineBytes, limits.jsonBytes),
+                    markers: ["user.message", "session.usage_checkpoint"],
+                    oversized: { relevant in if relevant { invalid += 1 } }, body: accept)
                 if let latestDate {
                     if conflicts.contains(latestDate) { indeterminate += 1 }
                     else if let value = values[latestDate] {
                         checkpoints.append(Checkpoint(timestamp: latestDate, premiumRequestCost: value))
                     }
                 }
+            }, finishFile: { accepted in
+                guard !accepted else { return }
+                (counts, validMessages, validCheckpoints, invalid, checkpoints, timestampCount, indeterminate) = saved
+                invalid += 1
             })
         let valid = validMessages + validCheckpoints
         let state: State = valid == 0 ? (invalid == 0 ? .notDetected : .invalid) : (invalid == 0 ? .complete : .partial)

@@ -1,4 +1,5 @@
 import Foundation
+import AIMeterCore
 
 /// The single display-state vocabulary shared by the Store app body and the
 /// widget (docs/STORE_CONNECTION_DESIGN.md, 「提案する表示状態」). UI code
@@ -334,5 +335,157 @@ enum StoreDisplayAdapter {
         case .invalid: return .state(.unparseable)
         case .partial, .complete: return .state(.noData)
         }
+    }
+}
+
+/// One service's outcome of a collection run, in the terms views use.
+struct StoreServiceReport: Equatable {
+    /// Values that never enter the period totals. Amounts are shown only when
+    /// the user has turned amounts on.
+    struct Reference: Equatable {
+        let label: String
+        let amount: String
+    }
+
+    let serviceID: String
+    let state: StoreDisplayState
+    var exceededLimit = false
+    var usage: LocalUsageData?
+    var references: [Reference] = []
+
+    static func name(_ serviceID: String) -> String {
+        StoreSourceCatalog.service(id: serviceID)?.displayName ?? serviceID
+    }
+
+    /// What to say about this service, or nil when its value speaks for itself.
+    var message: String? {
+        switch state {
+        case .notSelected: return "読み取り先が未選択です。設定の「サービス連携」で選んでください。"
+        case .notCollected, .collecting: return "まだ読み取っていません。"
+        case .measuredComplete: return usage == nil ? "期間内の使用量の記録はありません。" : nil
+        case .measuredPartial:
+            return usage == nil ? "期間内の使用量を確認できませんでした。" : "一部のログを読み取れず、値は部分的です。"
+        case .includesEstimate: return "推定を含むため表示していません。"
+        case .referenceOnly: return "期間の上限と比べられない参考値です。"
+        case .noData: return "選んだ場所に直近30日のログがありません。"
+        case .unparseable: return "ログの内容を解析できませんでした。"
+        case .suspectedWrongTarget: return "選んだ場所を読み取れません。読み取り先を確認してください。"
+        case .needsReselection: return "読み取り先を選び直してください。"
+        case .failed:
+            return exceededLimit
+                ? "ログが読み取りの上限（容量・件数・時間）を超えました。読み取り先を絞ってください。"
+                : "ログを読み取れませんでした。更新を再試行してください。"
+        }
+    }
+
+    var isError: Bool {
+        switch state {
+        case .unparseable, .suspectedWrongTarget, .needsReselection, .failed: return true
+        case .notSelected, .notCollected, .collecting, .measuredComplete, .measuredPartial,
+             .includesEstimate, .referenceOnly, .noData: return false
+        }
+    }
+}
+
+/// The reports on screen and the last measured value of each service.
+struct StoreRunBoard: Equatable {
+    private(set) var reports: [String: StoreServiceReport] = [:]
+    private var retained: [String: LocalUsageData] = [:]
+
+    func hasUsage(_ serviceID: String) -> Bool { retained[serviceID] != nil }
+
+    /// A value from an earlier run is still on screen.
+    var hasStaleValue: Bool {
+        retained.keys.contains { reports[$0]?.usage == nil }
+    }
+
+    /// A transient failure keeps the previous value, shown together with the
+    /// error. Every other outcome without a value drops it.
+    mutating func apply(_ latest: [StoreServiceReport]) {
+        reports = Dictionary(latest.map { ($0.serviceID, $0) }, uniquingKeysWith: { $1 })
+        retained = retained.filter { reports[$0.key] != nil }
+        for report in latest {
+            if let usage = report.usage { retained[report.serviceID] = usage }
+            else if report.state != .failed { retained[report.serviceID] = nil }
+        }
+    }
+
+    mutating func forget(_ serviceID: String) {
+        reports[serviceID] = nil
+        retained[serviceID] = nil
+    }
+
+    /// Nil when no service has a value, so that nothing is shown as zero.
+    var usageData: LocalUsageData? {
+        guard !retained.isEmpty else { return nil }
+        var merged = retained[StoreCodexPipeline.serviceID] ?? LocalUsageData()
+        if let gemini = retained[StoreGeminiPipeline.serviceID] {
+            merged.geminiUsedTokens = gemini.geminiUsedTokens
+            merged.geminiCostUSD = gemini.geminiCostUSD
+            merged.geminiUsedByPeriod = gemini.geminiUsedByPeriod
+        }
+        return merged
+    }
+
+    var errorMessage: String? {
+        let lines = reports.values.filter(\.isError).sorted { $0.serviceID < $1.serviceID }
+            .compactMap { report in report.message.map { "\(StoreServiceReport.name(report.serviceID)): \($0)" } }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+}
+
+/// Runs the connected pipelines for the enabled services.
+struct StoreCollectionRunner {
+    let codex: StoreCodexPipeline
+    let claude: StoreClaudePipeline
+    let copilot: StoreCopilotPipeline
+    let gemini: StoreGeminiPipeline
+
+    init(bookmarks: StoreBookmarkStore) {
+        codex = StoreCodexPipeline(bookmarks: bookmarks)
+        claude = StoreClaudePipeline(bookmarks: bookmarks)
+        copilot = StoreCopilotPipeline(bookmarks: bookmarks)
+        gemini = StoreGeminiPipeline(bookmarks: bookmarks)
+    }
+
+    /// Throws only `CancellationError`.
+    func collect(_ serviceIDs: Set<String>) async throws -> [StoreServiceReport] {
+        var reports: [StoreServiceReport] = []
+        if serviceIDs.contains(StoreCodexPipeline.serviceID) {
+            let result = try await codex.collect()
+            reports.append(.init(serviceID: StoreCodexPipeline.serviceID, state: result.displayState,
+                                 exceededLimit: result.exceededLimit, usage: result.data))
+        }
+        if serviceIDs.contains(StoreGeminiPipeline.serviceID) {
+            let result = try await gemini.collect()
+            reports.append(.init(serviceID: StoreGeminiPipeline.serviceID, state: result.displayState,
+                                 exceededLimit: result.exceededLimit, usage: result.data))
+        }
+        if serviceIDs.contains(StoreClaudePipeline.serviceID) {
+            let result = try await claude.collect()
+            var references: [StoreServiceReport.Reference] = []
+            if let monthly = result.reference?.periodUsage?.monthly {
+                references.append(.init(label: "直近30日のログ（参考値）", amount: "\(monthly.formatted()) tokens"))
+            }
+            if let projects = result.reference?.projects {
+                references.append(.init(label: "期間不明のプロジェクト合計（参考値）", amount: "\(projects.tokens.formatted()) tokens"))
+            }
+            reports.append(.init(serviceID: StoreClaudePipeline.serviceID, state: result.displayState,
+                                 exceededLimit: result.exceededLimit, references: references))
+        }
+        if serviceIDs.contains(StoreCopilotPipeline.serviceID) {
+            let result = try await copilot.collect()
+            var references: [StoreServiceReport.Reference] = []
+            if let monthly = result.reference?.messageCounts?.monthly {
+                references.append(.init(label: "直近30日の送信回数（参考値）", amount: "\(monthly.formatted()) 回"))
+            }
+            if let latest = result.reference?.checkpoints.last {
+                references.append(.init(label: "直近セッションの累積プレミアムリクエスト（期間不明の参考値）",
+                                        amount: latest.premiumRequestCost.formatted()))
+            }
+            reports.append(.init(serviceID: StoreCopilotPipeline.serviceID, state: result.displayState,
+                                 exceededLimit: result.exceededLimit, references: references))
+        }
+        return reports
     }
 }

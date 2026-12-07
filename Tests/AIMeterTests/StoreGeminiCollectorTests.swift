@@ -67,10 +67,17 @@ final class StoreGeminiCollectorTests: XCTestCase {
         XCTAssertThrowsError(try collect(limits: limits))
         limits.tree.totalBytes = 10_000
         limits.jsonBytes = chat.utf8.count - 1
-        XCTAssertThrowsError(try collect(limits: limits))
+        XCTAssertEqual(try collect(limits: limits).chats, .invalid)
         limits.jsonBytes = 10_000
         limits.tree.lineBytes = row.utf8.count - 1
-        XCTAssertThrowsError(try collect(limits: limits))
+        XCTAssertEqual(try collect(limits: limits).brain, .invalid)
+    }
+
+    func testCopiedChatMessagesAreCountedOnce() throws {
+        let chat = "{\"messages\":[{\"id\":\"m1\",\"timestamp\":\"\(timestamp)\",\"tokens\":{\"total\":110,\"input\":100,\"cached\":20,\"output\":10}}]}"
+        try write(chats.appendingPathComponent("a/chats/one.json"), chat)
+        try write(chats.appendingPathComponent("a/chats/copy.json"), chat)
+        XCTAssertEqual(try collect(brain: false).used.monthly, 92)
     }
 
     func testBrainSeparatesValidZeroMissingValuesAndTextEstimate() throws {

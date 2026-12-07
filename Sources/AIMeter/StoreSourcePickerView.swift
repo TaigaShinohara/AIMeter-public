@@ -9,8 +9,6 @@ import SwiftUI
 struct StoreSourcePickerView: View {
     let service: StoreSourceCatalog.Service
     let bookmarks: StoreBookmarkStore
-    /// The host decides how to advance or return to service settings.
-    let onDefer: (String) -> Void
     /// The host executes the supplied operation once within its shared gate.
     /// Throwing before the operation leaves the saved selection unchanged.
     let performChange: (_ sourceID: String, _ operation: @escaping () throws -> Void) async throws -> Void
@@ -67,7 +65,6 @@ struct StoreSourcePickerView: View {
                 Button(source.selectionKind == .directory ? "フォルダを選択…" : "ファイルを選択…") {
                     choose(source)
                 }
-                Button("後で設定") { onDefer(source.id) }
                 Button("選択を解除") {
                     change(source.id) { bookmarks.remove(sourceID: source.id) }
                 }

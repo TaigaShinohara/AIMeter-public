@@ -77,6 +77,18 @@ enum StoreSourceCatalog {
         ])
     ]
 
+    /// Sources the Store build actually collects. Other catalog entries are
+    /// never offered for selection.
+    static let connectedSourceIDs: Set<String> = [
+        "openai.sessions", "gemini.chats", "claude.logs", "copilot.sessions"
+    ]
+
+    static func connectedService(id: String) -> Service? {
+        guard let service = service(id: id) else { return nil }
+        let sources = service.sources.filter { connectedSourceIDs.contains($0.id) }
+        return sources.isEmpty ? nil : Service(id: service.id, displayName: service.displayName, sources: sources)
+    }
+
     static func service(id: String) -> Service? {
         services.first { $0.id == id }
     }

@@ -43,6 +43,8 @@ struct StoreGeminiPipeline {
     /// present only when the run produced chats usage totals under a
     /// confirmed display state.
     struct Presentation: Equatable {
+        /// The run stopped at a size, count, or time limit.
+        var exceededLimit = false
         /// Display state per connected source of the Gemini service.
         /// Only `gemini.chats` is connected in this slice.
         let sourceStates: [String: StoreDisplayState]
@@ -92,7 +94,9 @@ struct StoreGeminiPipeline {
             return await presentation(data: nil)
         } catch let failure as StoreSafeFileTree.Failure {
             _ = await state.finish(Self.result(treeFailure: failure), source: Self.sourceID, run: run)
-            return await presentation(data: nil)
+            var result = await presentation(data: nil)
+            result.exceededLimit = failure == .limit
+            return result
         } catch is CancellationError {
             // The source stays in the collecting state; the next run's
             // begin() supersedes this one and rejects its late results.

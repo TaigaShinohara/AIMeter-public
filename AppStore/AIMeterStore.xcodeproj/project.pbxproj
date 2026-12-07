@@ -12,7 +12,6 @@
 		0F44337E417C53FAE3BBB842 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA0A3AD765F42F3B51962A7 /* SettingsView.swift */; };
 		16E7E50FCA3002A8B801E28E /* SupportContact.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E2E3E5BCE512C9A5872D80 /* SupportContact.swift */; };
 		19969295817EBB11A6F4B1F7 /* StoreBookmarkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3392C67F51872C620FC6B6C /* StoreBookmarkStore.swift */; };
-		1DD16D267E1E4771D2470C0C /* StoreAccessCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9100C3E4498BCC8AF9E8C /* StoreAccessCoordinator.swift */; };
 		211FA085621A8223A63691AD /* StoreCursorCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B0FF4E8DAF0E02150ECACC8 /* StoreCursorCollector.swift */; };
 		28B6051A3E41F878D9DC59E6 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = F6D52C261B9448ABD052B216 /* LICENSE */; };
 		29BF3770DFE913E60D2FF826 /* AIMeterWidgetUI in Frameworks */ = {isa = PBXBuildFile; productRef = 165A5295AF9CA39B70C2A192 /* AIMeterWidgetUI */; };
@@ -126,7 +125,6 @@
 		9B0FF4E8DAF0E02150ECACC8 /* StoreCursorCollector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StoreCursorCollector.swift; sourceTree = "<group>"; };
 		A5AF30AFA1A64A7601AB6FF3 /* Widget.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Widget.entitlements; sourceTree = "<group>"; };
 		AD421E10DC1EC6DD927715A9 /* RefreshSequence.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RefreshSequence.swift; sourceTree = "<group>"; };
-		B2E9100C3E4498BCC8AF9E8C /* StoreAccessCoordinator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StoreAccessCoordinator.swift; sourceTree = "<group>"; };
 		B6572CF399803324E68B6394 /* AntigravityQuotaClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AntigravityQuotaClient.swift; sourceTree = "<group>"; };
 		BA2B87847111CDE88FD8CCE6 /* AntigravityPresentation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AntigravityPresentation.swift; sourceTree = "<group>"; };
 		BA3BA9B840E9FD5957DD47A1 /* StoreGrokCollector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StoreGrokCollector.swift; sourceTree = "<group>"; };
@@ -219,7 +217,6 @@
 				FEEEBD11CB769B09CA10C6F3 /* StoreSourceState.swift */,
 				F71C0C9B7EC3CABAC3181C0E /* StoreSourceCatalog.swift */,
 				EBB7E932D5C600567166E6B5 /* StoreSourcePickerView.swift */,
-				B2E9100C3E4498BCC8AF9E8C /* StoreAccessCoordinator.swift */,
 				83916F76D2C6C3E034DAAA1D /* StoreSafeFileTree.swift */,
 				452F66FE029C7C12DB669099 /* StoreScopedDirectory.swift */,
 				FB76B7DF16C8ADE4F27BA768 /* StoreGeminiCollector.swift */,
@@ -449,7 +446,6 @@
 				DC4FCDB26C2EE890CDC108F8 /* StoreSourceState.swift in Sources */,
 				D6845632DA65F7627DEF4350 /* StoreSourceCatalog.swift in Sources */,
 				77E4A1759D46375204AA2F4A /* StoreSourcePickerView.swift in Sources */,
-				1DD16D267E1E4771D2470C0C /* StoreAccessCoordinator.swift in Sources */,
 				36549F5D533335DC8167A420 /* StoreSafeFileTree.swift in Sources */,
 				65F7116DE4303E76D8EEFDC3 /* StoreScopedDirectory.swift in Sources */,
 				70175EF2AB547E06564DD0F5 /* StoreGeminiCollector.swift in Sources */,

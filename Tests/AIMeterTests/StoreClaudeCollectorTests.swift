@@ -137,7 +137,7 @@ final class StoreClaudeCollectorTests: XCTestCase {
         XCTAssertEqual(try collect(settingsSelected: true, limits: limits).settings, .externalValid)
         limits.tree.totalBytes = 10_000
         limits.tree.lineBytes = value.utf8.count - 1
-        XCTAssertThrowsError(try collect(settingsSelected: true, limits: limits))
+        XCTAssertEqual(try collect(settingsSelected: true, limits: limits).logs, .invalid)
         try FileManager.default.createSymbolicLink(at: logs.appendingPathComponent(".claude.json"), withDestinationURL: settings)
         XCTAssertThrowsError(try collect(settingsSelected: true))
     }

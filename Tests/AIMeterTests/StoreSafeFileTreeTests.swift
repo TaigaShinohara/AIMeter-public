@@ -175,25 +175,57 @@ final class StoreSafeFileTreeTests: XCTestCase {
         XCTAssertFalse(visited)
     }
 
-    func testModificationDuringReadRejectsResult() throws {
+    private func visit(_ change: @escaping (URL) throws -> Void, finish: ((Bool) throws -> Void)? = nil) throws {
         let file = selected.appendingPathComponent("value")
         try Data("before".utf8).write(to: file)
         let fd = Darwin.open(selected.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        XCTAssertGreaterThanOrEqual(fd, 0)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { throw StoreSafeFileTree.Failure.invalidRoot }
         defer { Darwin.close(fd) }
-        XCTAssertThrowsError(try StoreSafeFileTree.read(rootDirectoryFD: fd,
-                                                       includeFile: { _, _ in true },
-                                                       descendDirectory: { _, _ in true },
-                                                       visitFile: { _, _, next in
-            let handle = try FileHandle(forWritingTo: file)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: Data("changed".utf8))
-            try handle.close()
+        _ = try StoreSafeFileTree.read(rootDirectoryFD: fd, includeFile: { _, _ in true },
+                                       descendDirectory: { _, _ in true },
+                                       visitFile: { _, _, next in
+            try change(file)
             while try !next().isEmpty {}
-        })) {
+        }, finishFile: finish)
+    }
+
+    private func append(_ file: URL) throws {
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("appended".utf8))
+    }
+
+    private func rewrite(_ file: URL) throws {
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: Data("AFTER!".utf8))
+    }
+
+    func testAppendDuringReadKeepsResult() throws {
+        XCTAssertNoThrow(try visit(append))
+        var accepted: [Bool] = []
+        try visit(append, finish: { accepted.append($0) })
+        XCTAssertEqual(accepted, [true])
+    }
+
+    func testRewriteDuringReadRejectsResult() throws {
+        XCTAssertThrowsError(try visit(rewrite)) {
             XCTAssertEqual($0 as? StoreSafeFileTree.Failure, .invalidEntry)
         }
+        var accepted: [Bool] = []
+        try visit(rewrite, finish: { accepted.append($0) })
+        XCTAssertEqual(accepted, [false])
+    }
+
+    func testReadLinesSkipsOversizedAndUnterminatedLines() throws {
+        var chunks = [Data(("ok\n" + String(repeating: "x", count: 40) + "usage\nnext\n{\"cut\":").utf8), Data()]
+        var lines: [String] = [], oversized: [Bool] = []
+        try StoreSafeFileTree.readLines(nextChunk: { chunks.removeFirst() }, limit: 16, markers: ["usage"],
+                                        oversized: { oversized.append($0) },
+                                        body: { lines.append(String(decoding: $0, as: UTF8.self)) })
+        XCTAssertEqual(lines.filter { !$0.isEmpty }, ["ok", "next"])
+        XCTAssertEqual(oversized, [true])
     }
 
     func testFileSelectionChangingAfterInspectionFailsInsteadOfSkipping() throws {

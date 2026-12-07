@@ -57,8 +57,11 @@ enum StoreGeminiCollector {
             guard !Task.isCancelled else { throw StoreSafeFileTree.Failure.cancelled }
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw StoreSafeFileTree.Failure.limit }
         }
-        func scan(_ fd: Int32, brain: Bool) throws -> [InputFile] {
+        func scan(_ fd: Int32, brain: Bool,
+                  chat: @escaping (InputFile) throws -> Void) throws -> (files: [InputFile], skipped: Int) {
+            var skipped = 0
             var files: [InputFile] = []
+            var pending: InputFile?
             var treeLimits = limits.tree
             treeLimits.seconds = deadline - ProcessInfo.processInfo.systemUptime
             treeLimits.totalBytes = limits.tree.totalBytes - consumed
@@ -77,6 +80,7 @@ enum StoreGeminiCollector {
                 guard totalFiles < limits.tree.files else { throw StoreSafeFileTree.Failure.limit }
                 totalFiles += 1
             }, visitFile: { path, _, next in
+                pending = nil
                 var data = Data()
                 while true {
                     try check()
@@ -84,15 +88,19 @@ enum StoreGeminiCollector {
                     if chunk.isEmpty { break }
                     guard chunk.count <= limits.tree.totalBytes - consumed else { throw StoreSafeFileTree.Failure.limit }
                     consumed += chunk.count
-                    if !brain && chunk.count > limits.jsonBytes - data.count { throw StoreSafeFileTree.Failure.limit }
                     data.append(chunk)
                 }
-                files.append(InputFile(path: path, data: data))
+                pending = InputFile(path: path, data: data)
+            }, finishFile: { accepted in
+                defer { pending = nil }
+                guard accepted, let file = pending, brain || file.data.count <= limits.jsonBytes else {
+                    skipped += 1
+                    return
+                }
+                if brain { files.append(file) } else { try chat(file) }
             })
-            return files.sorted { $0.path.lexicographicallyPrecedes($1.path) }
+            return (files.sorted { $0.path.lexicographicallyPrecedes($1.path) }, skipped)
         }
-        let brainFiles = try brainFD.map { try scan($0, brain: true) }
-        let chatFiles = try chatsFD.map { try scan($0, brain: false) }
         // Aggregation is tracked per input from the start, so each
         // input's totals can be reported on their own; the combined
         // totals returned in `used`/`raw`/`cost` are the element-wise
@@ -111,6 +119,12 @@ enum StoreGeminiCollector {
             }
             if date >= cutoff { cost = try UsageNumber.add(cost, stepCost) }
         }
+        var brainSkipped = 0, chatSkipped = 0
+        let brainFiles = try brainFD.map { fd -> [InputFile] in
+            let result = try scan(fd, brain: true, chat: { _ in })
+            brainSkipped = result.skipped
+            return result.files
+        }
         var brainValid = 0, brainInvalid = 0
         var brainUsesEstimate = false
         if let brainFiles {
@@ -122,7 +136,8 @@ enum StoreGeminiCollector {
                     for line in file.data.split(separator: 10, omittingEmptySubsequences: false) {
                         try check()
                         guard line.count <= limits.tree.lineBytes, line.count <= limits.jsonBytes else {
-                            throw StoreSafeFileTree.Failure.limit
+                            brainInvalid += 1
+                            continue
                         }
                         if line.isEmpty { continue }
                         guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
@@ -166,11 +181,13 @@ enum StoreGeminiCollector {
             }
         }
         var chatValid = 0, chatInvalid = 0
-        if let chatFiles {
-            for file in chatFiles {
+        // Resumed and copied chat files repeat messages with the same identity.
+        var seenMessages = Set<Data>()
+        if let chatsFD {
+            chatSkipped = try scan(chatsFD, brain: false) { file in
                 try check()
                 guard let obj = (try? JSONSerialization.jsonObject(with: file.data)) as? [String: Any],
-                      let messages = obj["messages"] as? [Any] else { chatInvalid += 1; continue }
+                      let messages = obj["messages"] as? [Any] else { chatInvalid += 1; return }
                 for item in messages {
                     try check()
                     guard let msg = item as? [String: Any] else { chatInvalid += 1; continue }
@@ -185,14 +202,18 @@ enum StoreGeminiCollector {
                           let cached = try? UsageNumber.count(tokens["cached"]),
                           let out = try? UsageNumber.count(tokens["output"]),
                           let inp = try? UsageNumber.count(tokens["input"]), cached <= inp else { chatInvalid += 1; continue }
-                    let uncached = try UsageNumber.difference(inp, cached)
                     chatValid += 1
+                    if let id = msg["id"] as? String,
+                       !seenMessages.insert(Data("\(id)|\(timestamp)".utf8)).inserted { continue }
+                    let uncached = try UsageNumber.difference(inp, cached)
                     try add(date: date, effective: try UsageNumber.sum([uncached, out, cached / 10]), rawCount: total,
                             stepCost: (Double(uncached) * 1.25 + Double(cached) * 0.3125 + Double(out) * 5) / 1_000_000,
                             used: &chatsUsed, raw: &chatsRaw, cost: &chatsCost)
                 }
-            }
+            }.skipped
         }
+        brainInvalid += brainSkipped
+        chatInvalid += chatSkipped
         func state(_ selected: Bool, _ valid: Int, _ invalid: Int) -> SourceState {
             if !selected { return .unselected }
             if valid == 0 { return invalid > 0 ? .invalid : .notDetected }
