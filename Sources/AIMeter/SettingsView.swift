@@ -15,7 +15,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "一般"
         case .services: return "サービス連携"
-        case .limits: return "制限と予算"
+        case .limits: return "制限"
         case .help: return "ヘルプ & 情報"
         }
     }
@@ -102,6 +102,10 @@ private struct GeneralSettingsView: View {
                 if let error = monitor.temporaryDataCleanupError {
                     Text(error).font(.caption).foregroundStyle(.orange)
                     Button("一時作業データの回収を再試行") { monitor.cleanupTemporarySnapshots() }
+                }
+                if !monitor.incompleteProviderIds.isEmpty {
+                    Text("一部のログを集計できませんでした（\(monitor.incompleteProviderIds.joined(separator: "、"))）。表示値は部分的か、前回の値を含みます。")
+                        .font(.caption).foregroundStyle(.orange)
                 }
             }
 
@@ -275,6 +279,8 @@ private struct ServicesSettingsView: View {
         monitor.customSubscriptions.contains { $0.id == id || $0.id.hasPrefix("\(id)_") }
     }
 
+    @State private var detectionResult: String?
+
     var body: some View {
         HStack(spacing: 0) {
             // Service List
@@ -372,7 +378,10 @@ private struct ServicesSettingsView: View {
                     Spacer()
 
                     Button {
-                        monitor.autoAddDetectedSubscriptions()
+                        let added = monitor.autoAddDetectedSubscriptions()
+                        detectionResult = added.isEmpty
+                            ? "追加できる新しいサービスは見つかりませんでした"
+                            : "追加しました: \(added.joined(separator: "、"))"
                         Task { await monitor.refresh() }
                     } label: {
                         HStack(spacing: 4) {
@@ -385,6 +394,15 @@ private struct ServicesSettingsView: View {
                     .help("Mac内のAIツールログを再スキャンして未登録サービスを追加")
                 }
                 .padding(8)
+
+                if let detectionResult {
+                    Text(detectionResult)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding([.horizontal, .bottom], 8)
+                }
             }
             .frame(minWidth: 190, idealWidth: 200, maxWidth: 240)
 
@@ -430,7 +448,7 @@ private struct ServicesSettingsView: View {
             if !isEnabled {
                 Text("オフ")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 6)
@@ -793,7 +811,7 @@ private struct ServicesSettingsView: View {
     }
 }
 
-// MARK: - Limits & Budgets Tab
+// MARK: - Limits Tab
 private struct LimitsSettingsView: View {
     @ObservedObject var monitor: UsageMonitor
     @Binding var selectedServiceId: String
@@ -817,7 +835,7 @@ private struct LimitsSettingsView: View {
             detailLimitsForm
                 .frame(minWidth: 408, maxWidth: .infinity)
         }
-        .navigationTitle("制限と予算")
+        .navigationTitle("制限")
     }
 
     @ViewBuilder
@@ -858,15 +876,6 @@ private struct LimitsSettingsView: View {
                     limitRow(label: "月次上限", value: $monitor.openaiTokenLimit, unit: "tokens")
                 }
             }
-
-            SettingsSection("予算目標") {
-                SettingsLabeledContent("月間予算目標 ($)") {
-                    TextField("USD", value: $monitor.openaiBudgetUSD, format: .number)
-                        .accessibilityLabel("月間予算目標 ($)")
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
-                }
-            }
         }
     }
 
@@ -882,15 +891,6 @@ private struct LimitsSettingsView: View {
 
             SettingsSection("有効にする集計期間") {
                 periodToggles(isOpenAI: false, csv: monitor.geminiEnabledPeriodsCSV)
-            }
-
-            SettingsSection("予算目標") {
-                SettingsLabeledContent("月間予算目標 ($)") {
-                    TextField("USD", value: $monitor.geminiBudgetUSD, format: .number)
-                        .accessibilityLabel("月間予算目標 ($)")
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
-                }
             }
         }
     }
@@ -930,15 +930,6 @@ private struct LimitsSettingsView: View {
                 }
                 if currentSub.isPeriodEnabled(.monthly) {
                     limitRow(label: "月次上限", value: $monitor.customSubscriptions[subIndex].limitMonthly, unit: unit)
-                }
-            }
-
-            SettingsSection("予算目標") {
-                SettingsLabeledContent("月間予算目標 ($)") {
-                    TextField("USD", value: $monitor.customSubscriptions[subIndex].budgetUSD, format: .number)
-                        .accessibilityLabel("月間予算目標 ($)")
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
                 }
             }
         }

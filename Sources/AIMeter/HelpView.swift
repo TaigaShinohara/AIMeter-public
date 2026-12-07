@@ -12,7 +12,7 @@ enum HelpQuestions {
         Item(id: "remaining", question: "「約」「未取得」は何を表していますか？",
              answer: "「約」は設定した上限からの残量の目安です。公式残量を取得できない枠は「未取得」とし、0%や逼迫順位には含めません。Geminiのログからは公式残量を算出しません。"),
         Item(id: "amounts", question: "使用量やリセット日時も見たい",
-             answer: "使用量は「一般 → トークン量・利用回数を表示」で切り替えます。各サービスの情報ボタンで、データ元・参考額・取得できたリセット日時を確認できます。期間は「要点表示 / 全枠表示」、上限は「制限と予算」で変更します。"),
+             answer: "使用量は「一般 → トークン量・利用回数を表示」で切り替えます。各サービスの情報ボタンで、データ元・参考額・取得できたリセット日時を確認できます。期間は「要点表示 / 全枠表示」、上限は「制限」で変更します。"),
         Item(id: "collection", question: "何を集計していますか？",
              answer: collectionAnswer),
         Item(id: "other-devices", question: "ブラウザやスマホ、別のMacの利用も含みますか？",
@@ -45,7 +45,7 @@ enum HelpQuestions {
     #else
     private static let collectionAnswer = "各AIツールがこのMacに保存したログやデータベースを、期間ごとに集計します。会話本文は保存・送信しません。任意のOpenAI・GCP連携では、組織・プロジェクトのAPI利用量も使います。"
     private static let otherDevicesAnswer = "ローカル集計は、このMacに保存されたログだけが対象です。ブラウザやスマホの会話を直接読む機能はありません。任意のOpenAI・GCP連携には、設定した組織・プロジェクトのMac以外からのAPI利用分が含まれることがあります。"
-    private static let pathAnswer = "「サービス連携」でサービスを選び、「ローカルログパス」からログファイルまたはフォルダを指定して「検証 & 適用」を押します。シンボリックリンクではなく、実体のパスを指定してください。"
+    private static let pathAnswer = "「サービス連携」でサービスを選び、「ローカルログパス」からログファイルまたはフォルダを指定して「適用」を押します。シンボリックリンクではなく、実体のパスを指定してください。"
     private static let antigravityAnswer = "「サービス連携 → Antigravity」を有効にし、Antigravityを起動・ログインした状態で更新します。モデル群ごとの公式残量を取得し、2分以上古い値やリセット予定を過ぎた値は使いません。Geminiのログ由来の推定使用量とは別の情報です。"
     #endif
 }

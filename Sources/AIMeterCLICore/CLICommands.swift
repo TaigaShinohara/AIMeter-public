@@ -110,7 +110,7 @@ public struct CLIContext {
             ("valid", .bool(metric.isValid))
         ]
         if metric.isValid && metric.isRemainingAvailable {
-            pairs.append(("remaining_tokens", .int(metric.remainingTokens)))
+            pairs.append(("remaining_tokens", metric.hasTokenAllowance ? .int(metric.remainingTokens) : .null))
             pairs.append(("remaining_percent", .int(metric.remainingPercent)))
             pairs.append(("remaining_ratio", .double(metric.remainingRatio)))
             pairs.append(("remaining_source", .string(Self.sourceCode(metric.remainingSource))))
@@ -428,7 +428,7 @@ public struct CLIContext {
             ))
         } else if let data = try? BoundedInput().data(at: widgetFileURL),
                   (try? JSONSerialization.jsonObject(with: data)) != nil {
-            if (try? JSONDecoder().decode(AIMeterWidgetSnapshot.self, from: data)) == nil {
+            if (try? SharedStore.readWidgetSnapshot(at: widgetFileURL)) == nil {
                 checks.append(DoctorCheck(
                     id: "widget_file", status: .error,
                     message: "ウィジェット共有ファイルはありますが、形式の検証に失敗しました（破損の可能性があります）。",

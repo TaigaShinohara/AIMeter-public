@@ -29,7 +29,18 @@ public final class BoundedInput {
         }
     }
 
+    /// Position after the last complete line, used to read only appended bytes.
+    public struct LineResume: Equatable {
+        public var device: UInt64
+        public var inode: UInt64
+        public var offset: Int
+        /// Bytes just before `offset`; a rewritten file no longer matches them.
+        public var tail: Data
+    }
+
     public let limits: Limits
+    /// True once a budget shared by the whole scan is spent. Per-file problems leave it false.
+    public private(set) var isExhausted = false
     private let deadline: TimeInterval
     private let cancelled: () -> Bool
     private var byteCount = 0
@@ -44,13 +55,19 @@ public final class BoundedInput {
 
     public func check() throws {
         if cancelled() { throw CancellationError() }
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw Failure.limit }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw exhausted() }
+    }
+
+    private func exhausted() -> Failure {
+        isExhausted = true
+        return .limit
     }
 
     public func files(
         at root: URL,
         includeHidden: Bool = false,
-        allowedHiddenNames: Set<String> = []
+        allowedHiddenNames: Set<String> = [],
+        onUnreadable: (() -> Void)? = nil
     ) throws -> [URL] {
         try check()
         var info = stat()
@@ -65,12 +82,16 @@ public final class BoundedInput {
         guard let iterator = FileManager.default.enumerator(
             at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey],
             options: [],
-            errorHandler: { _, _ in failure = Failure.file; return false }
+            errorHandler: { _, _ in
+                if let onUnreadable { onUnreadable(); return true }
+                failure = Failure.file
+                return false
+            }
         ) else { throw Failure.file }
         var result: [URL] = []
         while let url = iterator.nextObject() as? URL {
             try check()
-            guard entryCount < limits.entries else { throw Failure.limit }
+            guard entryCount < limits.entries else { throw exhausted() }
             entryCount += 1
             let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey])
             if properties.isSymbolicLink == true {
@@ -99,9 +120,13 @@ public final class BoundedInput {
             Darwin.close(descriptor)
             throw Failure.file
         }
-        guard info.st_size >= 0, info.st_size <= maximum, fileCount < limits.files else {
+        guard info.st_size >= 0, info.st_size <= maximum else {
             Darwin.close(descriptor)
             throw Failure.limit
+        }
+        guard fileCount < limits.files else {
+            Darwin.close(descriptor)
+            throw exhausted()
         }
         fileCount += 1
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -110,9 +135,8 @@ public final class BoundedInput {
     private func read(_ handle: FileHandle, consumed: inout Int, maximum: Int) throws -> Data {
         try check()
         let chunk = try handle.read(upToCount: 32 * 1024) ?? Data()
-        guard chunk.count <= maximum - consumed, chunk.count <= limits.totalBytes - byteCount else {
-            throw Failure.limit
-        }
+        guard chunk.count <= maximum - consumed else { throw Failure.limit }
+        guard chunk.count <= limits.totalBytes - byteCount else { throw exhausted() }
         consumed += chunk.count
         byteCount += chunk.count
         return chunk
@@ -239,35 +263,87 @@ public final class BoundedInput {
     }
 
     /// With a nonempty marker, unrelated lines are skipped before UTF-8 decoding.
-    /// Oversized unrelated lines retain only the marker's overlap tail. Finding
-    /// the marker anywhere in an oversized line still rejects the entire scan.
-    /// nil and an empty marker both preserve strict decoding of every line.
-    public func lines(at url: URL, containing marker: String? = nil, body: (String) throws -> Void) throws {
+    /// Oversized unrelated lines retain only the marker's overlap tail.
+    /// nil and an empty marker both preserve decoding of every line.
+    /// Without `onSkipped`, an oversized or undecodable relevant line rejects the
+    /// scan; with it, only that line is dropped and reported.
+    public func lines(at url: URL, containing marker: String? = nil,
+                      onSkipped: (() -> Void)? = nil, body: (String) throws -> Void) throws {
+        try lines(at: url, containingAny: marker.map { [$0] } ?? [], onSkipped: onSkipped) { line, _ in
+            try body(line)
+        }
+    }
+
+    private static func newline(in data: Data, from start: Data.Index) -> Data.Index? {
+        data[start...].withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress, let found = memchr(base, 10, buffer.count) else { return nil }
+            return start + base.distance(to: UnsafeRawPointer(found))
+        }
+    }
+
+    /// `terminated` is false for a final line that may still be being written.
+    /// When `resume` still describes this file, reading starts at its offset.
+    @discardableResult
+    public func lines(at url: URL, containingAny markers: [String], resume: LineResume? = nil,
+                      includingFirstLine: Bool = false, onResume: ((Bool) -> Void)? = nil, onSkipped: (() -> Void)? = nil,
+                      body: (String, _ terminated: Bool) throws -> Void) throws -> LineResume {
         let handle = try openRegular(url, maximum: limits.fileBytes)
         defer { try? handle.close() }
         guard limits.lineBytes >= 0 else { throw Failure.limit }
-        let needle = marker.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
-        if let needle, needle.count > limits.lineBytes { throw Failure.limit }
-        var consumed = 0
+        let needles = markers.filter { !$0.isEmpty }.map { Data($0.utf8) }
+        if needles.contains(where: { $0.count > limits.lineBytes }) { throw Failure.limit }
+        let overlap = max(0, (needles.map(\.count).max() ?? 0) - 1)
+
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { throw Failure.file }
+        var position = LineResume(device: UInt64(truncatingIfNeeded: info.st_dev),
+                                  inode: UInt64(info.st_ino), offset: 0, tail: Data())
+        if let resume, resume.device == position.device, resume.inode == position.inode,
+           resume.offset > 0, resume.offset <= info.st_size, resume.tail.count <= resume.offset {
+            try handle.seek(toOffset: UInt64(resume.offset - resume.tail.count))
+            if (try handle.read(upToCount: resume.tail.count) ?? Data()) == resume.tail {
+                position = resume
+            }
+            try handle.seek(toOffset: UInt64(position.offset))
+        }
+        onResume?(position.offset > 0)
+
+        var consumed = position.offset
+        var lineLength = 0
+        var recent = position.tail
         var pending = Data()
         var markerTail = Data()
-        var matched = false
+        var matched = includingFirstLine && position.offset == 0
         var oversized = false
+
+        func remember(_ bytes: Data) {
+            recent.append(bytes.suffix(64))
+            recent = Data(recent.suffix(64))
+        }
 
         func consume(_ bytes: Data) throws {
             try check()
-            if let needle, !matched {
+            lineLength += bytes.count
+            remember(bytes)
+            if !needles.isEmpty, !matched {
                 var search = markerTail
                 search.append(bytes)
-                matched = search.range(of: needle) != nil
-                markerTail = matched ? Data() : Data(search.suffix(max(0, needle.count - 1)))
+                // memmem: Data.range is too slow to repeat for several markers.
+                matched = search.withUnsafeBytes { haystack in
+                    needles.contains { needle in
+                        needle.withUnsafeBytes {
+                            memmem(haystack.baseAddress, haystack.count, $0.baseAddress, $0.count) != nil
+                        }
+                    }
+                }
+                markerTail = matched ? Data() : Data(search.suffix(overlap))
             }
             if oversized {
-                if matched { throw Failure.limit }
+                if matched && onSkipped == nil { throw Failure.limit }
                 return
             }
             guard bytes.count <= limits.lineBytes - pending.count else {
-                guard needle != nil, !matched else { throw Failure.limit }
+                guard onSkipped != nil || (!needles.isEmpty && !matched) else { throw Failure.limit }
                 oversized = true
                 pending.removeAll(keepingCapacity: false)
                 return
@@ -275,12 +351,20 @@ public final class BoundedInput {
             pending.append(bytes)
         }
 
-        func deliver() throws {
+        func deliver(terminated: Bool) throws {
             try check()
-            if !oversized && (needle == nil || matched) {
-                guard let line = String(data: pending, encoding: .utf8) else { throw Failure.encoding }
-                try body(line)
+            if needles.isEmpty || matched {
+                if oversized {
+                    if terminated { onSkipped?() }
+                } else if let line = String(data: pending, encoding: .utf8) {
+                    try body(line, terminated)
+                } else if let onSkipped {
+                    if terminated { onSkipped() }
+                } else {
+                    throw Failure.encoding
+                }
             }
+            lineLength = 0
             pending.removeAll(keepingCapacity: true)
             markerTail.removeAll(keepingCapacity: true)
             matched = false
@@ -291,13 +375,19 @@ public final class BoundedInput {
             let chunk = try read(handle, consumed: &consumed, maximum: limits.fileBytes)
             if chunk.isEmpty { break }
             var start = chunk.startIndex
-            while let end = chunk[start...].firstIndex(of: 10) {
+            while let end = Self.newline(in: chunk, from: start) {
                 try consume(chunk[start..<end])
-                try deliver()
+                position.offset += lineLength + 1
+                remember(chunk[end...end])
+                position.tail = recent
+                try deliver(terminated: true)
                 start = end + 1
             }
-            if start < chunk.endIndex { try consume(chunk[start...]) }
+            if start < chunk.endIndex {
+                try consume(chunk[start...])
+            }
         }
-        if !pending.isEmpty || oversized { try deliver() }
+        if lineLength > 0 { try deliver(terminated: false) }
+        return position
     }
 }

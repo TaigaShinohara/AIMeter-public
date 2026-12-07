@@ -60,7 +60,7 @@ public struct UsageHighlight: Equatable {
         }
         // This is the host's last acquisition time, not a per-provider freshness guarantee.
         let isOld = updatedAt.map { now.timeIntervalSince($0) >= 300 || $0 > now } ?? true
-        let hasPassedReset = candidates.contains { entry in
+        let hasPassedReset = entries.contains { entry in
             entry.metric.resetTimestamp.map { Double($0) <= now.timeIntervalSince1970 } ?? false
         }
         var notes: [String] = []
