@@ -28,6 +28,8 @@ enum AntigravityQuotaClient {
     private static let servicePath = "/exa.language_server_pb.LanguageServerService/"
     private static let maximumBytes = 1_048_576
 
+    private static let bundleSignatures = VerifiedProcessCache()
+
     private struct Server: Sendable {
         let identity: LocalSocketIdentity.ProcessIdentity
         var pid: Int32 { identity.pid }
@@ -176,14 +178,19 @@ enum AntigravityQuotaClient {
               let code, SecCodeCheckValidity(code, signatureFlags, requirement) == errSecSuccess else {
             throw Failure.untrustedProcess
         }
-        var app: SecStaticCode?
-        var appRequirement: SecRequirement?
-        let appRule = team + " and identifier \"com.google.antigravity\""
-        guard SecRequirementCreateWithString(appRule as CFString, [], &appRequirement) == errSecSuccess,
-              let appRequirement,
-              SecStaticCodeCreateWithPath(URL(fileURLWithPath: bundlePath) as CFURL, [], &app) == errSecSuccess,
-              let app, SecStaticCodeCheckValidity(app, signatureFlags, appRequirement) == errSecSuccess else {
-            throw Failure.untrustedProcess
+        // Hashing the whole bundle can take longer than a request's deadline.
+        // Once per process instance is enough; the running code above and the
+        // accepted socket are still checked for every request.
+        try bundleSignatures.verify(identity) {
+            var app: SecStaticCode?
+            var appRequirement: SecRequirement?
+            let appRule = team + " and identifier \"com.google.antigravity\""
+            guard SecRequirementCreateWithString(appRule as CFString, [], &appRequirement) == errSecSuccess,
+                  let appRequirement,
+                  SecStaticCodeCreateWithPath(URL(fileURLWithPath: bundlePath) as CFURL, [], &app) == errSecSuccess,
+                  let app, SecStaticCodeCheckValidity(app, signatureFlags, appRequirement) == errSecSuccess else {
+                throw Failure.untrustedProcess
+            }
         }
         guard try LocalSocketIdentity.processIdentity(pid: pid) == identity,
               processPath(pid) == executablePath else { throw Failure.untrustedProcess }
@@ -295,5 +302,24 @@ enum AntigravityQuotaClient {
         guard process.terminationStatus == 0 || (allowEmptyFailure && data.isEmpty) else { throw Failure.connection }
         guard let string = String(data: data, encoding: .utf8) else { throw Failure.invalidResponse }
         return string
+    }
+}
+
+/// Remembers successful checks per process instance (PID and start time).
+/// Failures are never remembered, and a reused PID is a different instance.
+final class VerifiedProcessCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var verified: [LocalSocketIdentity.ProcessIdentity] = []
+
+    func verify(_ identity: LocalSocketIdentity.ProcessIdentity, check: () throws -> Void) rethrows {
+        lock.lock()
+        let known = verified.contains(identity)
+        lock.unlock()
+        if known { return }
+        try check()
+        lock.lock(); defer { lock.unlock() }
+        verified.removeAll { $0.pid == identity.pid }
+        verified.append(identity)
+        if verified.count > 8 { verified.removeFirst() }
     }
 }

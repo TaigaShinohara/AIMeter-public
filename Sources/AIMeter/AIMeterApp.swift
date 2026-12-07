@@ -1628,8 +1628,7 @@ final class UsageMonitor: ObservableObject {
         guard (try? checkGemini(permit)) != nil,
               (try? budget.remainingSeconds()) != nil else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = ["/opt/homebrew/bin/gcloud", "/usr/local/bin/gcloud",
-                          "\(home)/google-cloud-sdk/bin/gcloud", "/opt/homebrew/share/google-cloud-sdk/bin/gcloud"]
+        let candidates = GcloudEnvironment.candidates(home: home)
         let worker = Task.detached(priority: .utility) { () async throws -> String? in
             guard let executable = candidates.compactMap({ ExecutableTrust.executable(at: $0) }).first else { return nil }
             let environment = try GcloudEnvironment.make(home: home, inherited: ProcessInfo.processInfo.environment)

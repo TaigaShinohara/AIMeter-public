@@ -16,20 +16,22 @@ final class AppUpdater: ObservableObject {
     @Published private(set) var progress: Double?
 
     private init() {
-        if let path = UserDefaults.standard.string(forKey: "AIMeterUpdateResultDirectory") {
-            let directory = URL(fileURLWithPath: path, isDirectory: true)
-            let parent = Bundle.main.bundleURL.deletingLastPathComponent().standardizedFileURL
-            if directory.deletingLastPathComponent().standardizedFileURL == parent,
-               directory.lastPathComponent.hasPrefix(".AIMeter-update-"),
-               let data = try? Data(contentsOf: directory.appendingPathComponent("result")), data.count < 128,
-               let result = String(data: data, encoding: .utf8) {
-                switch result.trimmingCharacters(in: .whitespacesAndNewlines) {
-                case "installed": status = "アップデートが完了しました。以前のアプリはバックアップとして保持されています。"
-                case "restored": status = "更新後の起動を確認できず、以前のアプリへ戻しました。もう一度更新をお試しください。"
-                case "failed": status = "前回の更新を完了できませんでした。アプリの保存先を確認し、もう一度お試しください。"
-                default: break
+        readPreviousResult()
+    }
+
+    private func readPreviousResult() {
+        switch UpdateInstallation.consumeResult(defaults: .standard, bundle: Bundle.main.bundleURL) {
+        case .message(let value): status = value
+        case .pending:
+            // The installer records success only after seeing this app running.
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, !self.isBusy else { return }
+                if case .message(let value) = UpdateInstallation.consumeResult(defaults: .standard, bundle: Bundle.main.bundleURL) {
+                    self.status = value
                 }
             }
+        case .none: break
         }
     }
 
@@ -246,6 +248,21 @@ final class UpdateHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Senda
     private var allowAssetRedirects = false
     private var accepted = false
 
+    /// System proxy settings apply so updates work on managed networks. No
+    /// stored credential is offered to a proxy or server.
+    static func configuration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 180
+        configuration.waitsForConnectivity = false
+        return configuration
+    }
+
     static func isHTTPS(_ url: URL) -> Bool {
         url.scheme == "https" && (url.port == nil || url.port == 443)
             && url.user == nil && url.password == nil && url.fragment == nil
@@ -265,16 +282,7 @@ final class UpdateHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Senda
                 lock.lock(); defer { lock.unlock() }
                 if let completion { continuation.resume(with: completion); return }
                 self.continuation = continuation
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.httpShouldSetCookies = false
-                configuration.httpCookieStorage = nil
-                configuration.urlCredentialStorage = nil
-                configuration.urlCache = nil
-                configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-                configuration.timeoutIntervalForRequest = 30
-                configuration.timeoutIntervalForResource = 180
-                configuration.waitsForConnectivity = false
-                configuration.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
+                let configuration = Self.configuration()
                 let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
                 self.session = session
                 var request = URLRequest(url: url)
@@ -349,8 +357,9 @@ final class UpdateHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Senda
     }
 }
 
-/// Check both ZIP headers before invoking the OS extractor. Only the existing
-/// distribution payload is accepted; links, aliases and extra files are refused.
+/// Check both ZIP headers before invoking the OS extractor. The core payload is
+/// required and further files are accepted only as bundle resources, which the
+/// strict signature check must then find sealed. Links and aliases are refused.
 enum UpdateArchive {
     struct Entry: Sendable { let path: String; let size: Int }
     static let maximumEntryBytes = 64 * 1024 * 1024
@@ -361,6 +370,26 @@ enum UpdateArchive {
         "Contents/_CodeSignature/CodeResources", "Contents/PlugIns/AIMeterWidget.appex/Contents/_CodeSignature/CodeResources"
     ]
     static let optional: Set<String> = ["Contents/CodeResources"]
+    static let resourceRoots = ["Contents/Resources/", "Contents/PlugIns/AIMeterWidget.appex/Contents/Resources/"]
+    static let maximumEntries = 512
+
+    /// `path` is relative to AIMeter.app and may name a file or a directory.
+    /// unzip reads member names as patterns, so pattern characters are refused.
+    static func isResourcePath(_ path: String) -> Bool {
+        guard let root = resourceRoots.first(where: { path.hasPrefix($0) }), path.utf8.count <= 512 else { return false }
+        var rest = path.dropFirst(root.count)
+        if rest.hasSuffix("/") { rest = rest.dropLast() }
+        let pieces = rest.split(separator: "/", omittingEmptySubsequences: false)
+        return (1...8).contains(pieces.count) && pieces.allSatisfy { piece in
+            !piece.isEmpty && !piece.hasPrefix(".")
+                && piece.utf8.allSatisfy { $0 >= 32 && $0 < 127 && !"*?[]\\".utf8.contains($0) }
+        }
+    }
+
+    static func acceptsFiles(_ files: Set<String>) -> Bool {
+        files.isSuperset(of: payload) && files.count <= maximumEntries
+            && files.subtracting(payload.union(optional)).allSatisfy { !$0.hasSuffix("/") && isResourcePath($0) }
+    }
 
     @discardableResult
     static func validate(_ url: URL) throws -> [Entry] {
@@ -382,7 +411,7 @@ enum UpdateArchive {
         }
         guard let end, try number(end + 4, 2) == 0, try number(end + 6, 2) == 0 else { throw UpdateFailure.invalid }
         let entries = try number(end + 10, 2)
-        guard entries == (try number(end + 8, 2)), (1...128).contains(entries) else { throw UpdateFailure.invalid }
+        guard entries == (try number(end + 8, 2)), (1...maximumEntries).contains(entries) else { throw UpdateFailure.invalid }
         let centralStart = try number(end + 16, 4)
         let centralSize = try number(end + 12, 4)
         guard centralStart + centralSize == end else { throw UpdateFailure.invalid }
@@ -422,9 +451,11 @@ enum UpdateArchive {
             guard next <= end, nameLength > 0, nameLength <= 512, flags & 1 == 0, [0, 8].contains(method),
                   try number(cursor + 34, 2) == 0,
                   let name = String(data: data.subdata(in: (cursor + 46)..<(cursor + 46 + nameLength)), encoding: .utf8),
-                  names.insert(name).inserted, name.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
+                  names.insert(name.lowercased()).inserted, name.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
                   allowedFiles.contains(name) || allowedDirectories.contains(name)
-                    || metadataFiles.contains(name) || metadataDirectories.contains(name) else { throw UpdateFailure.invalid }
+                    || metadataFiles.contains(name) || metadataDirectories.contains(name)
+                    || (name.hasPrefix("AIMeter.app/") && isResourcePath(String(name.dropFirst("AIMeter.app/".count))))
+            else { throw UpdateFailure.invalid }
             let type = (attributes >> 16) & 0o170000
             guard type == 0 || type == (name.hasSuffix("/") ? 0o040000 : 0o100000), attributes & (0o6000 << 16) == 0 else { throw UpdateFailure.invalid }
             guard try number(local, 4) == 0x04034b50, try number(local + 6, 2) == flags,
@@ -446,13 +477,14 @@ enum UpdateArchive {
             }
             cursor = next
         }
-        guard cursor == end, files.isSuperset(of: payload), files.isSubset(of: payload.union(optional)) else { throw UpdateFailure.invalid }
+        guard cursor == end, acceptsFiles(files) else { throw UpdateFailure.invalid }
         let sorted = ranges.sorted { $0.lowerBound < $1.lowerBound }
         for index in 1..<sorted.count { guard sorted[index - 1].upperBound <= sorted[index].lowerBound else { throw UpdateFailure.invalid } }
         return extractedEntries
     }
 
     static func extract(_ archive: URL, entries: [Entry], to directory: URL) async throws {
+        let executables = Set(payload.filter { $0.contains("/MacOS/") }.map { "AIMeter.app/" + $0 })
         // Stream one fixed, validated member to a bounded pipe. unzip never
         // writes to disk; its CRC check and the exact byte count must pass
         // before we create a file. A false central-directory size therefore
@@ -466,7 +498,7 @@ enum UpdateArchive {
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o755])
             guard FileManager.default.createFile(atPath: target.path, contents: output.stdout,
-                                                 attributes: [.posixPermissions: entry.path.contains("/MacOS/") ? 0o755 : 0o644]) else { throw UpdateFailure.invalid }
+                                                 attributes: [.posixPermissions: executables.contains(entry.path) ? 0o755 : 0o644]) else { throw UpdateFailure.invalid }
         }
     }
 }
@@ -475,8 +507,43 @@ enum UpdateInstallation {
     // Public signing identity of the existing AIMeter distribution.
     static let teamID = "MY4L8GVM2L"
     static let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"]
+    /// The notarization ticket is stapled to the outer app, whose signature
+    /// seals the widget, so only the app requires `notarized`.
     static func requirement(identifier: String) -> String {
         "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(teamID)\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+            + (identifier == "com.local.AIMeter" ? " and notarized" : "")
+    }
+
+    enum PreviousResult: Equatable { case none, pending, message(String) }
+
+    /// Reads the installer's outcome once: a final result removes the key, so
+    /// the same message is not repeated on every launch.
+    static func consumeResult(defaults: UserDefaults, bundle: URL) -> PreviousResult {
+        let key = "AIMeterUpdateResultDirectory"
+        guard let path = defaults.string(forKey: key) else { return .none }
+        let directory = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        let parent = bundle.deletingLastPathComponent().standardizedFileURL
+        // Beside the app, or the retained previous.app itself after a failure.
+        guard directory.lastPathComponent.hasPrefix(".AIMeter-update-"),
+              directory.deletingLastPathComponent().path == parent.path || directory.path == parent.path else { return .none }
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("result")), data.count < 128,
+              let result = String(data: data, encoding: .utf8) else {
+            if !FileManager.default.fileExists(atPath: directory.path) { defaults.removeObject(forKey: key) }
+            return .none
+        }
+        let message: String
+        switch result.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "pending": return .pending
+        case "installed": message = "アップデートが完了しました。以前のアプリは直近の1世代だけ保持しています。"
+        case "installed-unregistered": message = "アップデートは完了しましたが、ウィジェットの登録を確認できませんでした。表示されない場合はAIMeterを開き直してください。"
+        case "restored": message = "更新後の起動を確認できず、以前のアプリへ戻しました。もう一度更新をお試しください。"
+        case "failed": message = "前回の更新を完了できませんでした。アプリの保存先を確認し、もう一度お試しください。"
+        case "unconfirmed": message = "新しいアプリの起動を確認できず、以前のアプリへも戻せませんでした。以前のアプリは次の場所にあります: \(directory.appendingPathComponent("previous.app").path)"
+        case "broken": message = "更新と復元に失敗しました。次の場所のprevious.appをAIMeter.appに名前を変えて、アプリケーションフォルダへ戻してください: \(directory.path)"
+        default: return .none
+        }
+        defaults.removeObject(forKey: key)
+        return .message(message)
     }
 
     static func destination(_ url: URL) throws -> URL {
@@ -525,7 +592,7 @@ enum UpdateInstallation {
                 files.insert(String(path.dropFirst(app.path.count + 1)))
             }
         }
-        guard files.isSuperset(of: UpdateArchive.payload), files.isSubset(of: UpdateArchive.payload.union(UpdateArchive.optional)) else { throw UpdateFailure.invalid }
+        guard UpdateArchive.acceptsFiles(files) else { throw UpdateFailure.invalid }
         for (bundle, identifier, executable) in [(app, "com.local.AIMeter", "AIMeter"),
                                                 (app.appendingPathComponent("Contents/PlugIns/AIMeterWidget.appex"), "com.local.AIMeter.widget", "AIMeterWidgetExtension")] {
             let metadata = try info(bundle)
@@ -552,7 +619,7 @@ enum UpdateInstallation {
                 files.insert(String(path.dropFirst(app.path.count + 1)))
             }
         }
-        guard files.isSuperset(of: UpdateArchive.payload), files.isSubset(of: UpdateArchive.payload.union(UpdateArchive.optional)) else { throw UpdateFailure.invalid }
+        guard UpdateArchive.acceptsFiles(files) else { throw UpdateFailure.invalid }
         var sourceCommit: String?
         var metadata: [String]?
         let expectedChannel = release.build == nil ? "stable" : "development"
@@ -614,7 +681,20 @@ enum UpdateInstallation {
     retained="$4"
     previous="$retained/previous.app"
     exec >"$retained/install.log" 2>&1
-    fail() { /usr/bin/printf '%s' failed >"$retained/result"; /usr/bin/open -n "$destination" >/dev/null 2>&1; exit 1; }
+    record() { /usr/bin/printf '%s' "$1" >"$retained/result"; }
+    fail() { record failed; /usr/bin/open -n "$destination" >/dev/null 2>&1; exit 1; }
+    # The new app is still in place; the previous one stays in the work folder.
+    unconfirmed() { record unconfirmed; exit 1; }
+    # Nothing usable is left at the destination.
+    broken() { record broken; /usr/bin/open -n "$previous" >/dev/null 2>&1; exit 1; }
+    # Keep only this update's previous app. Work folders have mkdtemp names.
+    prune() {
+        /bin/rm -rf "$retained/expanded" "$retained/update.zip"
+        for old in "${retained%/*}"/.AIMeter-update-??????; do
+            [[ "$old" != "$retained" && -d "$old" && ! -L "$old" && -O "$old" ]] || continue
+            /bin/rm -rf "$old"
+        done
+    }
     register_app() {
         /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$destination" &&
             /usr/bin/pluginkit -a "$destination/Contents/PlugIns/AIMeterWidget.appex"
@@ -631,9 +711,9 @@ enum UpdateInstallation {
         /bin/kill -0 "$parent_pid" 2>/dev/null || break
         /bin/sleep 0.2
     done
-    /bin/kill -0 "$parent_pid" 2>/dev/null && { /usr/bin/printf '%s' failed >"$retained/result"; exit 1; }
+    /bin/kill -0 "$parent_pid" 2>/dev/null && { record failed; exit 1; }
     [[ -d "$destination" && ! -L "$destination" && -d "$candidate" && ! -L "$candidate" && ! -e "$previous" ]] || fail
-    /usr/bin/codesign --verify --deep --strict -R '=anchor apple generic and identifier "com.local.AIMeter" and certificate leaf[subject.OU] = "MY4L8GVM2L" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$candidate" || fail
+    /usr/bin/codesign --verify --deep --strict -R '=anchor apple generic and identifier "com.local.AIMeter" and certificate leaf[subject.OU] = "MY4L8GVM2L" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized' "$candidate" || fail
     /usr/sbin/spctl --assess --type execute "$candidate" || fail
     current_pids=$(live_pids) || fail
     for task_pid in $current_pids; do /bin/kill -TERM "$task_pid" 2>/dev/null || true; done
@@ -646,32 +726,45 @@ enum UpdateInstallation {
     [[ -z "$current_pids" ]] || fail
     /bin/mv "$destination" "$previous" || fail
     if ! /bin/mv "$candidate" "$destination"; then
-        /bin/mv "$previous" "$destination"
+        /bin/mv "$previous" "$destination" || broken
         fail
     fi
-    /usr/bin/printf '%s' installed >"$retained/result"
-    if /usr/bin/codesign --verify --deep --strict "$destination" && register_app && /usr/bin/open -n "$destination"; then
-        for ((attempt=0; attempt<50; attempt++)); do
-            main_pid=$(/bin/ps -axo pid=,comm= | while read -r task_pid command; do
-                [[ "$command" == "$destination/Contents/MacOS/AIMeter" ]] && /bin/echo "$task_pid"
-            done)
-            if [[ -n "$main_pid" ]]; then
-                /bin/sleep 1
-                /bin/kill -0 "$main_pid" 2>/dev/null && exit 0
-            fi
-            /bin/sleep 0.2
-        done
+    record pending
+    if /usr/bin/codesign --verify --deep --strict "$destination"; then
+        # A widget registration problem is not a reason to discard a working app.
+        outcome=installed
+        register_app || outcome=installed-unregistered
+        if /usr/bin/open -n "$destination"; then
+            for ((attempt=0; attempt<50; attempt++)); do
+                main_pid=$(/bin/ps -axo pid=,comm= | while read -r task_pid command; do
+                    [[ "$command" == "$destination/Contents/MacOS/AIMeter" ]] && /bin/echo "$task_pid"
+                done)
+                if [[ -n "$main_pid" ]]; then
+                    /bin/sleep 1
+                    if /bin/kill -0 "$main_pid" 2>/dev/null; then
+                        record "$outcome"
+                        prune
+                        exit 0
+                    fi
+                fi
+                /bin/sleep 0.2
+            done
+        fi
     fi
-    current_pids=$(live_pids) || exit 1
+    current_pids=$(live_pids) || unconfirmed
     for task_pid in $current_pids; do /bin/kill -TERM "$task_pid" 2>/dev/null || true; done
     /bin/sleep 1
-    current_pids=$(live_pids) || exit 1
-    [[ -z "$current_pids" ]] || exit 1
-    /usr/bin/codesign --verify --deep --strict "$previous" || exit 1
-    /bin/mv "$destination" "$retained/failed.app" || exit 1
-    /bin/mv "$previous" "$destination" || exit 1
-    /usr/bin/printf '%s' restored >"$retained/result"
-    register_app && /usr/bin/open -n "$destination"
+    current_pids=$(live_pids) || unconfirmed
+    [[ -z "$current_pids" ]] || unconfirmed
+    /usr/bin/codesign --verify --deep --strict "$previous" || unconfirmed
+    /bin/mv "$destination" "$retained/failed.app" || unconfirmed
+    if ! /bin/mv "$previous" "$destination"; then
+        /bin/mv "$retained/failed.app" "$destination" && unconfirmed
+        broken
+    fi
+    record restored
+    register_app
+    /usr/bin/open -n "$destination"
     exit 1
     """#
 }

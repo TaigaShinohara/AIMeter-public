@@ -26,8 +26,9 @@ final class APIReadBudget: @unchecked Sendable {
     }
 }
 
-/// Credential-bearing API requests never follow redirects, use proxy/cookie
-/// credentials, or buffer an unbounded body. External HTTPS keeps OS trust.
+/// Credential-bearing API requests never follow redirects, send stored proxy or
+/// cookie credentials, or buffer an unbounded body. The system proxy settings
+/// apply; HTTPS stays end to end through them and keeps OS trust.
 final class BoundedAPIClient: @unchecked Sendable {
     enum Failure: Error { case destination, response, limit }
     static let allowedHosts: Set<String> = ["api.openai.com", "monitoring.googleapis.com"]
@@ -49,6 +50,19 @@ final class BoundedAPIClient: @unchecked Sendable {
         }
     }
 
+    static func configuration(duration: TimeInterval) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = min(15, duration)
+        configuration.timeoutIntervalForResource = duration
+        configuration.waitsForConnectivity = false
+        return configuration
+    }
+
     func data(for request: URLRequest, budget: APIReadBudget,
               maximumBytes: Int = BoundedAPIClient.maximumResponseBytes,
               permit: IntegrationPermit? = nil) async throws -> Data {
@@ -61,16 +75,7 @@ final class BoundedAPIClient: @unchecked Sendable {
         }
         let duration = min(30, try budget.remainingSeconds())
         let operation = RequestOperation(url: url, budget: budget, maximumBytes: maximumBytes, permit: permit)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
-        configuration.timeoutIntervalForRequest = min(15, duration)
-        configuration.timeoutIntervalForResource = duration
-        configuration.waitsForConnectivity = false
+        let configuration = Self.configuration(duration: duration)
         configuration.protocolClasses = protocolClasses
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

@@ -9,18 +9,44 @@ private func aimeter_uid_to_uuid(_ uid: uid_t, _ uuid: UnsafeMutablePointer<UInt
 /// This is a local installation/ownership check, not package provenance or a
 /// sandbox for a compromised SDK. Return the path actually checked for launch.
 public enum ExecutableTrust {
-    public static func executable(at path: String, currentUID: uid_t = geteuid()) -> String? {
-        guard let resolved = checkedPath(path, currentUID: currentUID, directory: false) else { return nil }
-        return FileManager.default.isExecutableFile(atPath: resolved) ? resolved : nil
+    /// macOS `admin`. Its members can already become root, and Homebrew leaves
+    /// its own directories group-writable for it.
+    public static let adminGID: gid_t = 80
+
+    /// Why a path was refused, in words that can be shown to the user.
+    public struct Rejection: Error, Equatable, Sendable {
+        public let path: String
+        public let reason: String
+        public var message: String { "\(path): \(reason)" }
     }
 
-    public static func directory(at path: String, currentUID: uid_t = geteuid()) -> String? {
-        checkedPath(path, currentUID: currentUID, directory: true)
+    public static func executable(at path: String, currentUID: uid_t = geteuid(),
+                                  adminGID: gid_t = ExecutableTrust.adminGID) -> String? {
+        try? checkExecutable(path, currentUID: currentUID, adminGID: adminGID).get()
     }
 
-    private static func checkedPath(_ path: String, currentUID: uid_t, directory: Bool) -> String? {
+    public static func directory(at path: String, currentUID: uid_t = geteuid(),
+                                 adminGID: gid_t = ExecutableTrust.adminGID) -> String? {
+        try? checkedPath(path, currentUID: currentUID, adminGID: adminGID, directory: true).get()
+    }
+
+    public static func checkExecutable(_ path: String, currentUID: uid_t = geteuid(),
+                                       adminGID: gid_t = ExecutableTrust.adminGID) -> Result<String, Rejection> {
+        checkedPath(path, currentUID: currentUID, adminGID: adminGID, directory: false).flatMap { resolved in
+            FileManager.default.isExecutableFile(atPath: resolved)
+                ? .success(resolved) : .failure(Rejection(path: resolved, reason: "実行権限がありません"))
+        }
+    }
+
+    private static func checkedPath(_ path: String, currentUID: uid_t, adminGID: gid_t,
+                                    directory: Bool) -> Result<String, Rejection> {
+        func refuse(_ at: String, _ reason: String) -> Result<String, Rejection> {
+            .failure(Rejection(path: at, reason: reason))
+        }
         guard path.hasPrefix("/"), !path.utf8.contains(0),
-              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            return refuse(path, "絶対パスではないか、使用できない要素を含みます")
+        }
         // Walk readlink targets too, not just the original and final paths. A
         // trusted symlink can otherwise transit an attacker-writable alias and
         // finish inside an apparently trusted SDK directory.
@@ -28,60 +54,80 @@ public enum ExecutableTrust {
         var remaining = path.split(separator: "/").map(String.init)
         var links = 0
         var components = 0
-        guard secureObject(resolved.path, currentUID: currentUID, allowSticky: true) else { return nil }
+        if let problem = objectProblem(resolved.path, currentUID: currentUID, adminGID: adminGID, allowSticky: true) {
+            return refuse(resolved.path, problem)
+        }
         while !remaining.isEmpty {
             components += 1
-            guard components <= 4096 else { return nil }
+            guard components <= 4096 else { return refuse(path, "パスが長すぎます") }
             let part = remaining.removeFirst()
             if part == "." { continue }
             if part == ".." { resolved.deleteLastPathComponent(); continue }
             let next = resolved.appendingPathComponent(part)
-            guard secureObject(next.path, currentUID: currentUID, allowSticky: true) else { return nil }
+            if let problem = objectProblem(next.path, currentUID: currentUID, adminGID: adminGID, allowSticky: true) {
+                return refuse(next.path, problem)
+            }
             var info = stat()
-            guard lstat(next.path, &info) == 0 else { return nil }
+            guard lstat(next.path, &info) == 0 else { return refuse(next.path, "情報を確認できません") }
             if (info.st_mode & S_IFMT) == S_IFLNK {
                 links += 1
-                guard links <= 40 else { return nil }
+                guard links <= 40 else { return refuse(next.path, "シンボリックリンクが多すぎます") }
                 var bytes = [UInt8](repeating: 0, count: 4096)
                 let count = Darwin.readlink(next.path, &bytes, bytes.count)
                 guard count > 0, count < bytes.count,
-                      let target = String(bytes: bytes.prefix(count), encoding: .utf8) else { return nil }
+                      let target = String(bytes: bytes.prefix(count), encoding: .utf8) else {
+                    return refuse(next.path, "リンク先を確認できません")
+                }
                 if target.hasPrefix("/") { resolved = URL(fileURLWithPath: "/", isDirectory: true) }
                 remaining = target.split(separator: "/").map(String.init) + remaining
             } else {
-                guard remaining.isEmpty || (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+                guard remaining.isEmpty || (info.st_mode & S_IFMT) == S_IFDIR else {
+                    return refuse(next.path, "フォルダではありません")
+                }
                 resolved = next
             }
         }
         var info = stat()
         guard lstat(resolved.path, &info) == 0,
-              (info.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG) else { return nil }
+              (info.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG) else {
+            return refuse(resolved.path, directory ? "フォルダではありません" : "通常のファイルではありません")
+        }
         // Sticky shared ancestors protect existing owned entries, but a final
         // configuration/PATH directory must not accept other users' new files.
-        guard secureObject(resolved.path, currentUID: currentUID, allowSticky: false) else { return nil }
-        return resolved.path
+        if let problem = objectProblem(resolved.path, currentUID: currentUID, adminGID: adminGID, allowSticky: false) {
+            return refuse(resolved.path, problem)
+        }
+        return .success(resolved.path)
     }
 
-    private static func secureObject(_ path: String, currentUID: uid_t, allowSticky: Bool) -> Bool {
+    private static func objectProblem(_ path: String, currentUID: uid_t, adminGID: gid_t,
+                                      allowSticky: Bool) -> String? {
         var info = stat()
-        guard lstat(path, &info) == 0, info.st_uid == 0 || info.st_uid == currentUID else { return false }
+        guard lstat(path, &info) == 0 else { return "存在しないか、情報を確認できません" }
+        guard info.st_uid == 0 || info.st_uid == currentUID else { return "所有者が自分でもrootでもありません" }
         let kind = info.st_mode & S_IFMT
         // Symlink ownership and its ancestors are checked here. Every ancestor
         // of the resolved target is checked separately, including the SDK root.
-        if kind == S_IFLNK { return true }
-        guard kind == S_IFREG || kind == S_IFDIR else { return false }
+        if kind == S_IFLNK { return nil }
+        guard kind == S_IFREG || kind == S_IFDIR else { return "通常のファイルでもフォルダでもありません" }
         // ACL absence is reported as ENOENT on Darwin. Query an opened object
         // so absence cannot be confused with the pathname disappearing.
         let descriptor = Darwin.open(path, O_EVTONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
+        guard descriptor >= 0 else { return "開いて確認できません" }
         defer { Darwin.close(descriptor) }
         var opened = stat()
         guard fstat(descriptor, &opened) == 0, opened.st_dev == info.st_dev,
               opened.st_ino == info.st_ino, opened.st_mode == info.st_mode,
-              opened.st_uid == info.st_uid else { return false }
+              opened.st_uid == info.st_uid, opened.st_gid == info.st_gid else { return "確認中に内容が変わりました" }
         let sticky = allowSticky && kind == S_IFDIR && (info.st_mode & S_ISVTX) != 0
-        guard (info.st_mode & (S_IWGRP | S_IWOTH)) == 0 || sticky else { return false }
-        return secureACL(descriptor, currentUID: currentUID)
+        if !sticky {
+            guard (info.st_mode & S_IWOTH) == 0 else { return "すべてのユーザーが書き込めます" }
+            // Owner is already limited to root or the current user above.
+            guard (info.st_mode & S_IWGRP) == 0 || info.st_gid == adminGID else {
+                return "admin以外のグループが書き込めます"
+            }
+        }
+        return secureACL(descriptor, currentUID: currentUID) ? nil : "ほかのユーザーに書き込みを許すアクセス権（ACL）があります"
     }
 
     private static func secureACL(_ descriptor: Int32, currentUID: uid_t) -> Bool {

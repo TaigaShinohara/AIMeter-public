@@ -11,7 +11,6 @@ final class UpdateInstallerTests: XCTestCase {
         let destination: URL
         let retained: URL
         let candidate: URL
-        let tool: URL
 
         init() throws {
             let fixtureRoot = FileManager.default.temporaryDirectory
@@ -23,7 +22,6 @@ final class UpdateInstallerTests: XCTestCase {
             destination = fixtureDestination
             retained = fixtureRetained
             candidate = fixtureRetained.appendingPathComponent("expanded/AIMeter.app", isDirectory: true)
-            tool = fixtureRoot.appendingPathComponent("fixture commands 'quoted'.sh")
             for directory in [destination, candidate] {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                          attributes: [.posixPermissions: 0o700])
@@ -31,9 +29,9 @@ final class UpdateInstallerTests: XCTestCase {
             try write("old", to: destination.appendingPathComponent("generation"))
             try write("new", to: candidate.appendingPathComponent("generation"))
             try write("keep", to: root.appendingPathComponent("unrelated-sentinel"))
-            try write(Self.commandStub, to: tool)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
         }
+
+        var resultPath: String { retained.lastPathComponent + "/result" }
 
         func cleanup() { try? FileManager.default.removeItem(at: root) }
 
@@ -58,10 +56,10 @@ final class UpdateInstallerTests: XCTestCase {
                             "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister": "register",
                             "/usr/bin/pluginkit": "pluginkit",
                             "/usr/bin/open": "open", "/bin/ps": "ps", "/bin/kill": "kill",
-                            "/bin/sleep": "sleep", "/bin/mv": "mv", "/bin/echo": "echo"]
+                            "/bin/sleep": "sleep", "/bin/mv": "mv", "/bin/echo": "echo", "/bin/rm": "rm"]
             var script = UpdateInstallation.installerScript
             for (command, name) in commands {
-                script = script.replacingOccurrences(of: command, with: shellQuote(tool.path) + " " + name)
+                script = script.replacingOccurrences(of: command, with: "fixture " + name)
             }
             // Fail closed if a fixture replacement stops matching the shipping
             // script; this test must never inspect or signal actual apps.
@@ -72,7 +70,9 @@ final class UpdateInstallerTests: XCTestCase {
                 }
             }
             let scriptURL = retained.appendingPathComponent("fixture-install.sh")
-            try write(script, to: scriptURL)
+            // The stubs are a shell function, not a child program, so hundreds
+            // of polling steps do not depend on how fast processes can start.
+            try write(Self.commandStub + "\n" + script, to: scriptURL)
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
             process.arguments = [scriptURL.path, "987654", destination.path, candidate.path, retained.path]
@@ -83,47 +83,44 @@ final class UpdateInstallerTests: XCTestCase {
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
+            let finished = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in finished.signal() }
             try process.run()
-            let deadline = Date().addingTimeInterval(10)
-            while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-            if process.isRunning {
+            // Only a guard against a hang; every wait inside the script is stubbed.
+            if finished.wait(timeout: .now() + 120) == .timedOut {
                 process.terminate()
-                process.waitUntilExit()
-                XCTFail("Synthetic installer exceeded its fixture deadline")
-            } else {
-                process.waitUntilExit()
+                XCTFail("Synthetic installer did not finish")
             }
+            process.waitUntilExit()
             return process.terminationStatus
         }
 
         private static let commandStub = #"""
-        #!/bin/bash
-        set -u
-        command="$1"
+        fixture() {
+        local command="$1" last="" argument generation checks
         shift
-        last=""
         for argument in "$@"; do last="$argument"; done
         case "$command" in
           codesign)
-            [[ "$FIXTURE_FAULT" == "signature" && "$last" == "$FIXTURE_CANDIDATE" ]] && exit 12
-            exit 0
+            [[ "$FIXTURE_FAULT" == "signature" && "$last" == "$FIXTURE_CANDIDATE" ]] && return 12
+            return 0
             ;;
-          spctl) exit 0 ;;
+          spctl) return 0 ;;
           register)
-            [[ "$last" == "$FIXTURE_DESTINATION" && -f "$last/generation" ]] || exit 125
+            [[ "$last" == "$FIXTURE_DESTINATION" && -f "$last/generation" ]] || return 125
             generation="$(<"$last/generation")"
-            [[ "$FIXTURE_FAULT" == "registration" && "$generation" == "new" ]] && exit 15
-            exit 0
+            [[ "$FIXTURE_FAULT" == "registration" && "$generation" == "new" ]] && return 15
+            return 0
             ;;
           pluginkit)
-            [[ "$last" == "$FIXTURE_DESTINATION/Contents/PlugIns/AIMeterWidget.appex" ]] || exit 125
-            exit 0
+            [[ "$last" == "$FIXTURE_DESTINATION/Contents/PlugIns/AIMeterWidget.appex" ]] || return 125
+            return 0
             ;;
           ps)
             if [[ -f "$FIXTURE_ROOT/running" && "$(<"$FIXTURE_ROOT/running")" == "1" ]]; then
                 printf '4242 %s/Contents/MacOS/AIMeter\n' "$FIXTURE_DESTINATION"
             fi
-            exit 0
+            return 0
             ;;
           kill)
             if [[ "$1" == "-0" && "$2" == "987654" ]]; then
@@ -131,42 +128,53 @@ final class UpdateInstallerTests: XCTestCase {
                 [[ -f "$FIXTURE_ROOT/parent-checks" ]] && checks="$(<"$FIXTURE_ROOT/parent-checks")"
                 checks=$((checks + 1))
                 printf '%s' "$checks" >"$FIXTURE_ROOT/parent-checks"
-                [[ "$FIXTURE_PARENT_MODE" == "alive" ]] && exit 0
-                [[ "$FIXTURE_PARENT_MODE" == "wait-then-exit" && "$checks" -le 3 ]] && exit 0
-                exit 1
+                [[ "$FIXTURE_PARENT_MODE" == "alive" ]] && return 0
+                [[ "$FIXTURE_PARENT_MODE" == "wait-then-exit" && "$checks" -le 3 ]] && return 0
+                return 1
             fi
             if [[ "$1" == "-0" && "$2" == "4242" ]]; then
                 [[ -f "$FIXTURE_ROOT/running" && "$(<"$FIXTURE_ROOT/running")" == "1" ]]
-                exit $?
+                return $?
             fi
             if [[ "$1" == "-TERM" && "$2" == "4242" ]]; then
                 printf '0' >"$FIXTURE_ROOT/running"
-                exit 0
+                return 0
             fi
-            exit 125
+            return 125
             ;;
           sleep)
             printf '%s\n' "$1" >>"$FIXTURE_ROOT/sleeps"
-            exit 0
+            return 0
             ;;
           open)
-            [[ "$last" == "$FIXTURE_DESTINATION" && -f "$last/generation" ]] || exit 125
+            [[ "$last" == "$FIXTURE_DESTINATION" && -f "$last/generation" ]] || return 125
             generation="$(<"$last/generation")"
             printf '%s\n' "$generation" >>"$FIXTURE_ROOT/launches"
-            [[ "$FIXTURE_FAULT" == "open" && "$generation" == "new" ]] && exit 13
+            [[ ( "$FIXTURE_FAULT" == "open" || "$FIXTURE_FAULT" == restore* ) && "$generation" == "new" ]] && return 13
             printf '1' >"$FIXTURE_ROOT/running"
-            exit 0
+            return 0
             ;;
           mv)
-            [[ "$#" -eq 2 ]] || exit 125
-            case "$1" in "$FIXTURE_ROOT"/*) ;; *) exit 125 ;; esac
-            case "$2" in "$FIXTURE_ROOT"/*) ;; *) exit 125 ;; esac
-            if [[ "$FIXTURE_FAULT" == "rename" && "$1" == "$FIXTURE_CANDIDATE" ]]; then exit 14; fi
-            exec /bin/mv "$@"
+            [[ "$#" -eq 2 ]] || return 125
+            case "$1" in "$FIXTURE_ROOT"/*) ;; *) return 125 ;; esac
+            case "$2" in "$FIXTURE_ROOT"/*) ;; *) return 125 ;; esac
+            if [[ "$FIXTURE_FAULT" == "rename" && "$1" == "$FIXTURE_CANDIDATE" ]]; then return 14; fi
+            if [[ "$FIXTURE_FAULT" == restore* && "$1" == */previous.app ]]; then return 14; fi
+            if [[ "$FIXTURE_FAULT" == "restore-broken" && "$1" == */failed.app ]]; then return 14; fi
+            /bin/mv "$@"
+            ;;
+          rm)
+            [[ "$1" == "-rf" ]] || return 125
+            shift
+            for argument in "$@"; do
+              case "$argument" in "$FIXTURE_ROOT"/*) ;; *) return 125 ;; esac
+              /bin/rm -rf "$argument"
+            done
             ;;
           echo) printf '%s\n' "$*" ;;
-          *) exit 125 ;;
+          *) return 125 ;;
         esac
+        }
         """#
     }
 
@@ -247,12 +255,62 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fixture.retained.appendingPathComponent("result"), encoding: .utf8), "failed")
     }
 
-    func testRegistrationFailureRollsBackBeforeLaunchingTheCandidate() throws {
+    func testRegistrationFailureKeepsTheWorkingNewApp() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        XCTAssertNotEqual(try fixture.run(fault: "registration"), 0)
-        XCTAssertEqual(try fixture.generation(at: fixture.destination), "old")
-        XCTAssertEqual(try fixture.generation(at: fixture.retained.appendingPathComponent("failed.app")), "new")
-        XCTAssertEqual(try fixture.contents("launches"), "old\n")
+        XCTAssertEqual(try fixture.run(fault: "registration"), 0)
+        XCTAssertEqual(try fixture.generation(at: fixture.destination), "new")
+        XCTAssertEqual(try fixture.contents(fixture.resultPath), "installed-unregistered")
+        XCTAssertEqual(try fixture.contents("launches"), "new\n")
+    }
+
+    func testFailedRestoreNeverReportsSuccess() throws {
+        for (fault, result) in [("restore", "unconfirmed"), ("restore-broken", "broken")] {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            XCTAssertNotEqual(try fixture.run(fault: fault), 0)
+            XCTAssertEqual(try fixture.contents(fixture.resultPath), result, fault)
+            XCTAssertEqual(try fixture.generation(at: fixture.retained.appendingPathComponent("previous.app")), "old")
+        }
+    }
+
+    func testOnlyOneGenerationOfPreviousAppsRemainsAfterSuccess() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let old = fixture.root.appendingPathComponent(".AIMeter-update-aB3dE9", isDirectory: true)
+        let unrelated = fixture.root.appendingPathComponent(".AIMeter-update-notes-kept", isDirectory: true)
+        let linkTarget = fixture.root.appendingPathComponent("link-target", isDirectory: true)
+        for directory in [old.appendingPathComponent("previous.app"), unrelated, linkTarget] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let link = fixture.root.appendingPathComponent(".AIMeter-update-LiNk12")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: linkTarget)
+        XCTAssertEqual(try fixture.run(), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        for kept in [unrelated, linkTarget, link, fixture.retained.appendingPathComponent("previous.app")] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), kept.lastPathComponent)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.retained.appendingPathComponent("expanded").path))
+    }
+
+    func testResultMessageIsShownOnceAndPendingIsKept() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let suite = "AIMeter-result-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = fixture.root.appendingPathComponent("AIMeter.app", isDirectory: true)
+        let work = fixture.root.appendingPathComponent(".AIMeter-update-aB3dE9", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defaults.set(work.path, forKey: "AIMeterUpdateResultDirectory")
+        func read() -> UpdateInstallation.PreviousResult {
+            UpdateInstallation.consumeResult(defaults: defaults, bundle: app)
+        }
+        try "pending".write(to: work.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(read(), .pending)
+        try "installed".write(to: work.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+        guard case .message = read() else { return XCTFail("Expected a completion message") }
+        XCTAssertEqual(read(), .none)
+        XCTAssertNil(defaults.string(forKey: "AIMeterUpdateResultDirectory"))
     }
 }
