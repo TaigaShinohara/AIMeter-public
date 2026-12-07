@@ -50,13 +50,16 @@ Xcode（macOS 27以降のSDK）、Python 3.9以降、GitHub CLIを使います�
 先に実行中のビルド、メモリ、出力先の空き容量を確認してください。
 ビルドは2並列です。GitHub Actionsは使用しません。
 
+テストする変更をコミットし、cleanなcheckoutで検証してから、同じcheckoutで配布候補を作ります。
+
 ```sh
-swift test -j 2
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests -p 'test_*.py' -v
+make verify
 ```
 
 個人ログをテスト入力にせず、一時ディレクトリ内の合成データを使います。
-テストが通った変更をコミットし、cleanなcheckoutで以下を実行します。
+`release.py` は、HEADと同じコミットの全項目の成功記録（`.build/verification/<commit>.json`）がないと `build` を始めません。
+記録は `build.json` と `release.json` に引き継ぎ、`notarize` と `publish` でも照合します。
+コミットを変えた場合や記録のない古い候補は、`make verify` からやり直してください。
 出力先はリポジトリの外にある、まだ存在しないディレクトリを指定してください。
 以下のパス・version・build番号は例です。公開済みのversionを再使用せず、新しい出力先を選んでください。
 

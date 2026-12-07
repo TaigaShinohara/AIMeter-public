@@ -1,22 +1,22 @@
-# パック状態（2026-11-16 検証時点）
+# パック状態（2026-12-07 更新）
 
-**総合状態：未完成（テキスト・申告材料・アイコン正本は揃ったが、実ビルド依存のスクリーンショット・識別子・公開URLが不足）**
+**総合状態：未完成（テキスト・申告材料・アイコン正本は揃ったが、実画面スクリーンショット・Archive・公開URLの疎通確認が不足）**
 
 ## 揃ったもの
-- `00_manifest.yaml`（確定済み基本情報・連絡先。未確定IDは `TBD` として記録）
+- `00_manifest.yaml`（確定済み基本情報・連絡先。本体・Widget の Bundle ID と App Group を記載）
 - `01_copy/master-copy.md` および `01_copy/by-store/apple.md`（Mac App Store 文字数制限内の文案）
 - `02_images/icon/app-icon-2048.png`（2048×2048 RGBA PNG正本）、`app-icon-1024-rgb.png`（1024×1024 RGB PNG）
 - `02_images/screenshots/SCREENSHOT_PLAN.md`（5枚構成・16:10 RGB透過なし撮影計画）
 - `03_legal/privacy-policy.md`（Mac App Store版正本下書き）、`support.md`、`licenses.md`
 - `04_declarations/` 一式（`data-map.yaml`, `privacy-answers.md`, `permission-justifications.md`, `age-rating-answers.md`, `pricing-and-iap.md`）
-- `05_build/build-pointer.md`（未ビルド状態の記録）
+- `05_build/build-pointer.md`（ビルド参照。Archive は未実施）
 - `06_review/review-notes.md`、`demo-account.ref.md`
 
 ## 不足（提出前に必須）
 - `02_images/screenshots/apple/macos/*.png`：Mac App Store 規格（16:10：`2560x1600` 等、RGB、透過なし）の実画面スクリーンショット 1〜10枚
-- `00_manifest.yaml` の確定値：Bundle ID、Widget Bundle ID、App Group ID、Developer Team ID
+- 手元の `AppStore/Configuration/Store.local.xcconfig`（Team ID を含む7項目。Git管理外）
 - 公開プライバシーポリシーURLの本番公開とブラウザ疎通確認（`privacy_policy_url`）
-- 実ビルド参照情報（`StoreBuildGuard.swift` 解除・`PrivacyInfo.xcprivacy` 追加・Xcode Archive 後）
+- Xcode Archive とアップロードの記録（`05_build/build-pointer.md`）
 
 ## 未確認
 - App Store Connect 上のアプリレコード作成・カテゴリ最終選択・輸出コンプライアンス回答の画面照合

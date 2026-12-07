@@ -9,14 +9,15 @@
 
 ## 1. 総合判定と根拠
 
+2026-12-07 にリポジトリの状態へ合わせて更新しました（公式要件の表は 2026-11-16 の確認のままです）。
+
 - **Mac App Store 判定：直せば提出可能**（一部項目は **未確認**）
-- **根拠（実物確認・公式要件照合）：**
-  1. `AppStore/Configuration/StoreBuildGuard.swift` に `#error("AIMeter Store target is an incomplete scaffold; do not build or run it yet.")` が意図的に配置されており、現時点でコンパイル・署名・実行ができない（実物確認）。
-  2. `AppStore/Configuration/Store.xcconfig` の `AIMETER_STORE_APP_BUNDLE_ID`、`AIMETER_STORE_WIDGET_BUNDLE_ID`、`AIMETER_STORE_DEVELOPMENT_TEAM`、`AIMETER_STORE_APP_GROUP`、`AIMETER_STORE_KEYCHAIN_SERVICE`、`AIMETER_STORE_WIDGET_KIND`、`AIMETER_STORE_URL_SCHEME` がすべて空欄で未確定（実物確認）。
-  3. `docs/APP_STORE_SOURCE_AUDIT.md` にて、FDベースのStore用収集試作と実画面・許可管理・Widget間の接続および実Sandbox検証・実WidgetKit検証が未完了であることが記録されている（実物確認）。
-  4. Required Reason API（`UserDefaults`、`ProcessInfo.processInfo.systemUptime` 等）を `Sources/` 内で使用しているが、`PrivacyInfo.xcprivacy` がリポジトリ内に未同梱（実物確認・Apple公式要件照合）。
-  5. `AppStore/Configuration/App-Info.plist` に Mac App Store 必須キー **`LSApplicationCategoryType`** が未設定、かつ `project.pbxproj` が参照する **`AppStore/Resources/AppIcon.icns`** の実体が存在しない（実物確認・Apple公式要件照合）。
-  6. Mac App Store 用の 16:10・RGB・透過なしスクリーンショット（1280×800 / 1440×900 / 2560×1600 / 2880×1800）が未撮影（既存の `docs/images/first-launch.png` は 696×732 RGBA PNG で規格外）。
+- 解消済み：ビルドガードの解除（PR #26）、識別子の確定と登録、`PrivacyInfo.xcprivacy` の同梱、`LSApplicationCategoryType`、`AppStore/Resources/AppIcon.icns`。
+- 残り：
+  1. 組み込みの「Google Gemini」の設定画面に Store 版の読み取り先選択がない（コード確認）。Grok Bot / Windsurf / Cursor の収集は未接続。
+  2. 実環境の Widget 表示などの実機検証（`AppStore/README.md` の残件）。
+  3. 16:10・RGB・透過なしのスクリーンショットが未撮影。
+  4. Xcode Archive とアップロードが未実施。公開URLの疎通は未確認。
 
 ---
 
@@ -52,21 +53,18 @@
 
 | 重要度 | 該当パターン | 本案件の実態と対策 |
 | --- | --- | --- |
-| **提出前に必須で直す** | **2.1 未完成・ビルド不可** | `StoreBuildGuard.swift` の `#error` 除去前に、未接続のStore用FD収集・部分結果表示・App Group共有・非対応連携表示を接続・検証する（`docs/APP_STORE_SOURCE_AUDIT.md` 参照）。 |
-| **提出前に必須で直す** | **5.1.1 / PrivacyInfo.xcprivacy 欠落** | `UserDefaults`・`systemUptime` 等を使用しているため、`PrivacyInfo.xcprivacy` を追加し、App Store Connect の App Privacy（「データを収集しない」想定）と一致させる。 |
-| **提出前に必須で直す** | **2.4.5 Sandbox / 権限・識別子未設定** | `Store.local.xcconfig` に確定済みの Bundle ID / Widget ID / Team ID / App Group / Keychain Service / URL Scheme を設定し、`AIMETER_APP_STORE` が `AIMeterCore` にも伝播するか確認する。 |
-| **提出前に必須で直す** | **2.3 スクリーンショット・URL不備** | Mac App Store 規格（16:10、透過なしRGB）の実画面スクショを撮影する。プライバシーポリシー公開URLとサポートURLが実際にブラウザで開ける状態にする。 |
-| **提出はできるが落ちる確率が高い** | **4.2 最小機能・審査環境での動作** | 審査員のMacには Codex/Gemini 等の実ログが存在しない可能性が高い。未許可・未取得時でもアプリが正常に起動し、設定画面・空状態が破綻なく動作することを実機で確認し、`review-notes.md` に操作手順を明記する。 |
-| **審査員の質問で止まる恐れがある** | **2.3 他社商標・非公式ツール表記** | アプリ説明文・キーワードに他社商標を誤認させる形で使わず、「非公式ツール」である旨と機能範囲を正確に記述する。 |
-| 該当なし（確認済み） | 3.1 課金 / アカウント削除 / 広告 | 無料・課金なし・アカウント作成なし・広告なしのため該当しない。 |
+| **提出前に必須で直す** | **2.1 未完成の機能** | 選べない読み取り先や未接続のサービスが、使えるように見えないことを実機で確認する。 |
+| **提出前に必須で直す** | **2.3 スクリーンショット・URL不備** | 16:10・透過なしRGBの実画面を撮影し、公開URLがブラウザで開けることを確認する。 |
+| **提出はできるが落ちる確率が高い** | **4.2 最小機能・審査環境での動作** | ログがないMacでも起動・設定・空状態が破綻しないことを実機で確認し、`review-notes.md` と一致させる。 |
+| **審査員の質問で止まる恐れがある** | **2.3 他社商標・非公式ツール表記** | 非公式ツールであることと機能範囲を正確に記述する。 |
+| 該当なし（確認済み） | 3.1 課金 / アカウント削除 / 広告 | 無料・課金なし・アカウント作成なし・広告なし。 |
 
 ---
 
 ## 5. 未確認の範囲
 
-- Apple Developer Program の有効性、本人確認、Team ID、App Store Connect 上でのアプリ登録枠（Bundle ID / App Group）の確保状況。
-- `AIMeterCore`（ローカル Swift Package）への `AIMETER_APP_STORE` ビルド条件の伝播挙動。
-- 実署名済み Mac App Store ビルドでの App Sandbox 下の security-scoped bookmark、FD走査、Keychain分離、WidgetKit App Group 共有の実機動作。
+- Apple Developer Program の有効性・規約同意など、本人のアカウント状態。
+- 実署名ビルドでの実環境の Widget 表示、OpenAI Keychain の保存、範囲外アクセスの検証。
 - 公開URL（プライバシーポリシー・サポートページ）の本番公開状態。
 
 ---
@@ -86,7 +84,7 @@
 ### 6-2. `store_submission_ops`（提出実行・手順書切り分け）への入力
 - 開発者作業（手順書化）：
   1. 識別子・署名設定（Apple Developer Portal での App ID / Widget ID / App Group 登録、`Store.local.xcconfig` 作成、証明書/プロビジョニング確認）
-  2. アプリ本体の Store 対応完成（`PrivacyInfo.xcprivacy` 追加、`AIMETER_APP_STORE` 伝播確認、Store用FD収集・Widget接続、`StoreBuildGuard.swift` 解除、Sandbox/WidgetKit 実機検証）
+  2. アプリ本体の Store 対応の仕上げ（読み取り先選択の残り、Sandbox/WidgetKit 実機検証）
   3. Mac App Store 用スクリーンショット撮影（実ビルド画面から 16:10・RGB透過なしで取得）
   4. Xcode Archive & App Store Connect へのビルドアップロード（`com.apple.quarantine` なし確認）
 - ユーザー本人確認・承認ゲート：
