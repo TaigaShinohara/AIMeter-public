@@ -175,6 +175,20 @@ final class AIMeterCLIWriteTests: XCTestCase {
         XCTAssertEqual(try dataObject(listed)["enabled"] as? Bool, false)
     }
 
+    func testUpdateCustomServiceKeepsUnreadableEntries() throws {
+        try writeCustomSubscriptionsFixture()
+        let raw = try XCTUnwrap(defaults.string(forKey: "customSubscriptionsJSON"))
+        let unreadable = #"{"id":"broken","limit5h":"many"}"#
+        defaults.set("[" + unreadable + "," + raw.dropFirst(), forKey: "customSubscriptionsJSON")
+
+        XCTAssertEqual(run(["update", "service", "claude", "--disabled"]).exitCode, 0)
+
+        let stored = try XCTUnwrap(defaults.string(forKey: "customSubscriptionsJSON"))
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [[String: Any]])
+        XCTAssertEqual(entries.map { $0["id"] as? String }, ["broken", "claude"])
+        XCTAssertEqual(entries[1]["isEnabled"] as? Bool, false)
+    }
+
     func testUpdateCustomServiceRefusesCorruptDocument() throws {
         defaults.set("not json", forKey: "customSubscriptionsJSON")
         // The corrupt document hides the custom service from the read side,
@@ -268,6 +282,7 @@ final class AIMeterCLIWriteTests: XCTestCase {
         let data = try dataObject(replay)
         XCTAssertEqual(data["idempotent_replay"] as? Bool, true)
         XCTAssertEqual(data["changed"] as? Bool, true)
+        XCTAssertEqual(data["current_enabled"] as? Bool, true)
         XCTAssertEqual(defaults.object(forKey: "showGeminiSection") as? Bool, true)
     }
 
@@ -316,6 +331,22 @@ final class AIMeterCLIWriteTests: XCTestCase {
         XCTAssertEqual(data["passed"] as? Bool, true)
         let checks = try XCTUnwrap(data["checks"] as? [[String: Any]])
         XCTAssertEqual(checks.first(where: { $0["id"] as? String == "usage_file" })?["status"] as? String, "skipped")
+    }
+
+    func testVerifyFailsOnWidgetFileTheWidgetRejects() throws {
+        try writeAllFixtures()
+        let url = widgetFileURL
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        // "No data" with a cost still decodes, but the widget rejects it.
+        object["hasData"] = false
+        object["totalCostUSD"] = 1
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        XCTAssertEqual(run(["verify"]).exitCode, 2)
+    }
+
+    func testVerifyFailsOnMalformedAntigravityToggle() throws {
+        defaults.set("yes", forKey: "showAntigravitySection")
+        XCTAssertEqual(run(["verify"]).exitCode, 2)
     }
 
     func testVerifyFailsOnCorruptUsageFile() throws {

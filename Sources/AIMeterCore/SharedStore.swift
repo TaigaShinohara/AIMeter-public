@@ -422,6 +422,40 @@ public struct AIMeterWidgetSnapshot: Equatable, Codable {
     }
 }
 
+// MARK: - Staleness and reload policy
+extension AIMeterWidgetSnapshot {
+    /// The host refreshes every minute and the Widget rereads every 15 minutes;
+    /// a value twice that old means the host is closed or no longer updating.
+    public static let staleInterval: TimeInterval = 30 * 60
+
+    public var staleDate: Date? { updatedAt?.addingTimeInterval(Self.staleInterval) }
+
+    public func isStale(at date: Date) -> Bool {
+        guard hasData else { return updateFailed }
+        return updateFailed || staleDate.map { date >= $0 } ?? true
+    }
+
+    fileprivate func hasSameContent(as other: AIMeterWidgetSnapshot) -> Bool {
+        allServices == other.allServices && hasData == other.hasData
+            && updateFailed == other.updateFailed && showUsageAmounts == other.showUsageAmounts
+    }
+}
+
+/// WidgetKit budgets reloads, so ask only when the visible content changed, or
+/// often enough for the "as of" time to stay clear of the staleness limit.
+public struct WidgetReloadGate {
+    private var last: (snapshot: AIMeterWidgetSnapshot, date: Date)?
+
+    public init() {}
+
+    public mutating func shouldReload(_ snapshot: AIMeterWidgetSnapshot, at date: Date = Date()) -> Bool {
+        if let last, last.snapshot.hasSameContent(as: snapshot),
+           date.timeIntervalSince(last.date) < 15 * 60 { return false }
+        last = (snapshot, date)
+        return true
+    }
+}
+
 // MARK: - Shared Store
 public enum SharedStore {
     public static let localUsageFileURL: URL = {
@@ -498,13 +532,20 @@ public enum SharedStore {
     }
 
     public static func loadWidgetSnapshot(from customURL: URL? = nil, at date: Date = Date()) -> AIMeterWidgetSnapshot {
+        guard let url = customURL ?? (try? currentWidgetSnapshotURL()),
+              let snapshot = try? readWidgetSnapshot(at: url) else { return .empty() }
+        return snapshot.expiringQuotas(at: date)
+    }
+
+    /// The exact acceptance rule the Widget applies. Diagnostics (the CLI's
+    /// verify and doctor) use it so they never pass a file the Widget rejects.
+    public static func readWidgetSnapshot(at url: URL) throws -> AIMeterWidgetSnapshot {
         var limits = BoundedInput.Limits()
         limits.jsonBytes = 1024 * 1024
-        guard let url = customURL ?? (try? currentWidgetSnapshotURL()),
-              let data = try? BoundedInput(limits: limits).data(at: url),
-              let snapshot = try? JSONDecoder().decode(AIMeterWidgetSnapshot.self, from: data),
-              (try? validateWidgetSnapshot(snapshot)) != nil else { return .empty() }
-        return snapshot.expiringQuotas(at: date)
+        let data = try BoundedInput(limits: limits).data(at: url)
+        let snapshot = try JSONDecoder().decode(AIMeterWidgetSnapshot.self, from: data)
+        try validateWidgetSnapshot(snapshot)
+        return snapshot
     }
 
     /// The exclusive 0600 temporary file is never readable with broader default

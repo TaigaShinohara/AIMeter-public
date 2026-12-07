@@ -210,7 +210,7 @@ def package_app(source, binaries, app, version, build_number, commit, run,
             regular(original, root=binaries if target.parent.name == "MacOS" else source)
             shutil.copyfile(original, target)
             target.chmod(0o755 if target.parent.name == "MacOS" else 0o644)
-        info = {"CFBundleExecutable": executable, "CFBundleIdentifier": identifier,
+        info = {"CFBundleDevelopmentRegion": "ja", "CFBundleExecutable": executable, "CFBundleIdentifier": identifier,
                 "CFBundleName": "AIMeter" if package_type == "APPL" else "AIMeterWidget",
                 "CFBundleDisplayName": "AI Meter", "CFBundleIconFile": "AppIcon",
                 "CFBundlePackageType": package_type, "CFBundleShortVersionString": version,
