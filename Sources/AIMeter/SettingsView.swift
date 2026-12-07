@@ -103,6 +103,10 @@ private struct GeneralSettingsView: View {
                     Text(error).font(.caption).foregroundStyle(.orange)
                     Button("一時作業データの回収を再試行") { monitor.cleanupTemporarySnapshots() }
                 }
+                if !monitor.incompleteProviderIds.isEmpty {
+                    Text("一部のログを集計できませんでした（\(monitor.incompleteProviderIds.joined(separator: "、"))）。表示値は部分的か、前回の値を含みます。")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             }
 
             SettingsSection("メニューバー") {

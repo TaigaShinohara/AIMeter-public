@@ -121,8 +121,8 @@ final class UsageHighlightTests: XCTestCase {
                   resetTimestamp: Int(now.timeIntervalSince1970) - 1)
         ])
         let result = resolve([expired])
-        XCTAssertTrue(result.message.contains("前回は"))
-        XCTAssertTrue(result.message.contains("12%"))
+        XCTAssertFalse(result.message.contains("12%"))
+        XCTAssertNil(result.serviceID)
         XCTAssertTrue(result.detail?.contains("リセット予定") == true)
     }
 

@@ -17,7 +17,7 @@ agent_friendly_app_design スキルのチェックリスト様式による現状
 
 | 対象 | GitHub 配布版（direct） | Mac App Store 版（appStore） |
 |---|---|---|
-| 収集スナップショット（入力） | `~/.ai_meter_usage.json`（`LocalUsageData` の JSON。アプリ内収集が書き、旧 `scripts/update_usage.py` も同じ形式を書く） | Sandbox コンテナ内（Store 専用パイプラインが選択フォルダから収集。ホーム直下ファイルは使わない） |
+| 収集スナップショット（入力） | `~/.ai_meter_usage.json`（`LocalUsageData` の JSON。アプリ内収集が書く） | Sandbox コンテナ内（Store 専用パイプラインが選択フォルダから収集。ホーム直下ファイルは使わない） |
 | ウィジェット共有データ | `~/.ai_meter_widget.json`（`AIMeterWidgetSnapshot` の JSON、schemaVersion 4） | App Group コンテナ内の `.ai_meter_widget.json`（`containerURL(forSecurityApplicationGroupIdentifier:)` で解決） |
 | 設定 | UserDefaults（Bundle ID `com.local.AIMeter` の Preferences）。有効化・期間・上限・予算・カスタムサービス（`customSubscriptionsJSON`）・パス（`customProviderPathsJSON`）・表示モード等を `@AppStorage` キーで保持 | Sandbox コンテナ内の UserDefaults（キーは同じ。読み取り元 bookmark は `storeSourceBookmarks` / `storeSourceIdentities` キーに追加保存） |
 | 資格情報 | Keychain（service `com.local.AIMeter`、account `openaiAdminKey` に OpenAI Admin Key のみ） | Keychain（service は Info.plist の `AIMeterKeychainService`。direct と重ならないことが `DistributionConfiguration` で検証される） |

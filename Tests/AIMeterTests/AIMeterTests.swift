@@ -44,12 +44,12 @@ final class AIMeterTests: XCTestCase {
             usedTokens: 160_000_000,
             limitTokens: 200_000_000,
             serverUsedPercent: 56.0,
-            resetTimestamp: 1792888154
+            resetTimestamp: Int(Date().timeIntervalSince1970) + 3600
         )
         XCTAssertEqual(syncedMetric.remainingPercent, 44)
-        XCTAssertEqual(syncedMetric.effectiveLimitTokens, 285_714_286)
+        XCTAssertEqual(syncedMetric.effectiveLimitTokens, 0)
 
-        // When usedTokens is 0 but serverUsedPercent is known (e.g. GrokBot weekly cache), remainingTokens scales by ratio
+        // A percentage without usage (e.g. GrokBot weekly cache) yields no token amounts.
         let grokMetric = PeriodUsageMetric(
             period: .weekly,
             usedTokens: 0,
@@ -57,7 +57,7 @@ final class AIMeterTests: XCTestCase {
             serverUsedPercent: 90.0
         )
         XCTAssertEqual(grokMetric.remainingPercent, 10)
-        XCTAssertEqual(grokMetric.remainingTokens, 1_000_000)
+        XCTAssertEqual(grokMetric.remainingTokens, 0)
     }
 
     func testCustomSubscriptionConfigCustomizationAndPeriodToggles() throws {
