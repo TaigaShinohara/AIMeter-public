@@ -39,7 +39,9 @@ struct AIMeterTimelineProvider: TimelineProvider {
                   expiry > currentDate, expiry <= nextUpdate else { return nil }
             return expiry
         }).sorted()
-        let entries = ([currentDate] + expirations).map { date in
+        // Show "要更新" on time even if the host never asks for a reload again.
+        let staleDates = [snap.staleDate].compactMap { $0 }.filter { $0 > currentDate && $0 <= nextUpdate }
+        let entries = ([currentDate] + Set(expirations + staleDates).sorted()).map { date in
             AIMeterWidgetEntry(date: date, snapshot: snap.expiringQuotas(at: date))
         }
         let timeline = Timeline(entries: entries, policy: .after(nextUpdate))
@@ -53,7 +55,7 @@ struct AIMeterWidgetEntryView: View {
     let entry: AIMeterWidgetEntry
 
     var body: some View {
-        AIMeterWidgetSurface(snapshot: entry.snapshot, family: family)
+        AIMeterWidgetSurface(snapshot: entry.snapshot, family: family, date: entry.date)
             .widgetURL(URL(string: "\(AIMeterWidget.distribution.urlScheme)://"))
     }
 }

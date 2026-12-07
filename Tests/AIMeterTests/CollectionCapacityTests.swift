@@ -15,8 +15,9 @@ final class CollectionCapacityTests: XCTestCase {
         let suffix = "\"}\n"
         let ignoredLine = Data((prefix + String(repeating: "x", count: 16 * 1024 - prefix.utf8.count - suffix.utf8.count) + suffix).utf8)
         let timestamp = ISO8601DateFormatter().string(from: Date())
-        let usage = Data("{\"timestamp\":\"\(timestamp)\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":10,\"output_tokens\":2}}}}\n".utf8)
         for index in 0..<4 {
+            // Distinct totals: identical events in two files are treated as copies.
+            let usage = Data("{\"timestamp\":\"\(timestamp)\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":\(9 + index),\"output_tokens\":2}}}}\n".utf8)
             let file = sessions.appendingPathComponent("session-\(index).jsonl")
             XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: nil))
             let handle = try FileHandle(forWritingTo: file)
@@ -26,16 +27,13 @@ final class CollectionCapacityTests: XCTestCase {
         }
         let destination = home.appendingPathComponent("usage.json")
         let collected = try await LocalUsageCollector.collectAndSave(targetFileURL: destination, home: home)
-        XCTAssertEqual(collected.openaiUsedTokens, 48)
-        let previous = try Data(contentsOf: destination)
+        XCTAssertEqual(collected.openaiUsedTokens, 50)
         var restricted = BoundedInput.Limits()
         restricted.totalBytes = 8 * 1024 * 1024
-        do {
-            _ = try await LocalUsageCollector.collectAndSave(targetFileURL: destination, home: home, limits: restricted)
-            XCTFail("The finite total-byte budget must still stop collection")
-        } catch {
-            guard case BoundedInput.Failure.limit = error else { return XCTFail("Expected input limit") }
-        }
-        XCTAssertEqual(try Data(contentsOf: destination), previous)
+        // A fresh cache must read everything again and hit the finite budget.
+        let limited = try await LocalUsageCollector.collectAndSave(targetFileURL: destination, home: home,
+                                                                   limits: restricted, cache: UsageFileCache())
+        XCTAssertEqual(limited.openaiUsedTokens, 50)
+        XCTAssertEqual(limited.incompleteProviders, ["openai"])
     }
 }

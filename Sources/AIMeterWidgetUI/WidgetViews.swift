@@ -8,15 +8,25 @@ public struct AIMeterWidgetContent: View {
     public let snapshot: AIMeterWidgetSnapshot
     public let family: WidgetFamily
 
-    public init(snapshot: AIMeterWidgetSnapshot, family: WidgetFamily) {
+    public let date: Date
+
+    public init(snapshot: AIMeterWidgetSnapshot, family: WidgetFamily, date: Date = Date()) {
         self.snapshot = snapshot
         self.family = family
+        self.date = date
+    }
+
+    private var hiddenCount: Int {
+        guard snapshot.hasData else { return 0 }
+        let shown = family == .systemSmall ? 1 : family == .systemMedium ? snapshot.topServices.count : 6
+        return max(0, snapshot.allServices.count - shown)
     }
 
     public var body: some View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 4) {
-                WidgetHeader(snapshot: snapshot, small: family == .systemSmall)
+                WidgetHeader(snapshot: snapshot, small: family == .systemSmall,
+                             date: date, hiddenCount: hiddenCount)
                 if !snapshot.hasData || snapshot.allServices.isEmpty {
                     WidgetEmptyContent(hasData: snapshot.hasData)
                 } else if family == .systemSmall {
@@ -48,38 +58,67 @@ public struct AIMeterWidgetSurface: View {
     public let snapshot: AIMeterWidgetSnapshot
     public let family: WidgetFamily
 
-    public init(snapshot: AIMeterWidgetSnapshot, family: WidgetFamily) {
+    public let date: Date
+
+    public init(snapshot: AIMeterWidgetSnapshot, family: WidgetFamily, date: Date = Date()) {
         self.snapshot = snapshot
         self.family = family
+        self.date = date
     }
 
     public var body: some View {
-        AIMeterWidgetContent(snapshot: snapshot, family: family)
+        AIMeterWidgetContent(snapshot: snapshot, family: family, date: date)
             .containerBackground(.ultraThinMaterial, for: .widget)
     }
+}
+
+/// "12:34時点", with the day when the reading is not from today.
+func widgetAsOfText(_ updatedAt: Date, now: Date, calendar: Calendar = .current) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "ja_JP_POSIX")
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.dateFormat = calendar.isDate(updatedAt, inSameDayAs: now) ? "H:mm" : "M/d H:mm"
+    return "\(formatter.string(from: updatedAt))時点"
 }
 
 private struct WidgetHeader: View {
     let snapshot: AIMeterWidgetSnapshot
     let small: Bool
+    let date: Date
+    let hiddenCount: Int
+
+    private var title: String {
+        let others = hiddenCount > 0 ? "他\(hiddenCount)件" : nil
+        if small {
+            return others ?? (snapshot.isStale(at: date) ? "" : "AIMeter")
+        }
+        return (["AIMeter · 残り枠"] + [others].compactMap { $0 }).joined(separator: " · ")
+    }
 
     var body: some View {
+        let stale = snapshot.isStale(at: date)
+        let asOf = snapshot.updatedAt.map { widgetAsOfText($0, now: date) }
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(small ? "AIMeter" : "AIMeter · 残り枠")
+            Text(title)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if snapshot.updateFailed {
-                Label("更新失敗", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                    .accessibilityLabel("更新失敗。最後に取得した値を表示しています")
-                    .fixedSize()
-            } else if let date = snapshot.updatedAt {
-                Text(date, style: .relative)
+            if stale {
+                HStack(spacing: 2) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(small ? "要更新" : (["要更新", asOf].compactMap { $0 }.joined(separator: " ")))
+                }
+                .fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("要更新。\(asOf ?? "取得時刻不明")の値を表示しています")
+            }
+            if let asOf, !stale || small {
+                Text(small && stale ? String(asOf.dropLast(2)) : asOf)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .accessibilityLabel(Text("最終取得 ") + Text(date, style: .date) + Text(date, style: .time))
+                    .minimumScaleFactor(0.8)
             }
         }
         .font(.system(size: 11).monospacedDigit())
@@ -117,11 +156,19 @@ private struct SmallServiceContent: View {
                         .foregroundStyle(percentColor(item.remainingPercent))
                         .fixedSize()
                         .widgetLayoutFrame("primary.percent:\(item.id)")
-                    Text("残り")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .widgetLayoutFrame("primary.label:\(item.id)")
+                    Group {
+                        if let stage = WidgetStage(percent: item.remainingPercent) {
+                            HStack(spacing: 2) {
+                                Image(systemName: stage.symbol).foregroundStyle(percentColor(item.remainingPercent))
+                                Text(stage.shortWord)
+                            }
+                        } else {
+                            Text("残り").foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.system(size: 11))
+                    .fixedSize()
+                    .widgetLayoutFrame("primary.label:\(item.id)")
                 }
                 .widgetLayoutFrame("primary:\(item.id)")
                 WidgetRemainingBar(item: item)
@@ -193,6 +240,16 @@ private struct ServiceRow: View {
                     if item.isRemainingAvailable {
                         HStack(spacing: 7) {
                             WidgetRemainingBar(item: item)
+                            // A fixed slot keeps every row's bar the same width.
+                            HStack(spacing: 2) {
+                                if let stage = WidgetStage(percent: item.remainingPercent) {
+                                    Image(systemName: stage.symbol).foregroundStyle(percentColor(item.remainingPercent))
+                                    Text(stage.shortWord)
+                                }
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .fixedSize()
+                            .frame(width: 50, alignment: .trailing)
                             Text(item.remainingSource.percentText(item.remainingPercent))
                                 .font(.system(size: 18, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(percentColor(item.remainingPercent))
@@ -233,7 +290,7 @@ struct WidgetRowText {
 
     var usage: String? {
         guard showAmounts, !item.isQuotaOnly else { return nil }
-        return item.isRemainingAvailable
+        return item.isRemainingAvailable && !item.limitDisplay.isEmpty
             ? "\(item.usedDisplay)/\(item.limitDisplay) \(item.unit)"
             : "推定使用量 \(item.usedDisplay) \(item.unit)"
     }
@@ -242,13 +299,14 @@ struct WidgetRowText {
         let value: String
         if item.isRemainingAvailable {
             let source = item.remainingSource == .official ? "公式残量" : "設定上限からの目安"
-            value = "\(source)、残り\(item.remainingPercent)パーセント"
+            let stage = WidgetStage(percent: item.remainingPercent).map { "、\($0.word)" } ?? ""
+            value = "\(source)、残り\(item.remainingPercent)パーセント\(stage)"
         } else {
             value = "公式残量 未取得"
         }
         var parts = [item.name, item.periodLabel, value]
         if let usage {
-            parts.append(item.isRemainingAvailable
+            parts.append(item.isRemainingAvailable && !item.limitDisplay.isEmpty
                 ? "利用量 \(item.usedDisplay)、上限 \(item.limitDisplay) \(item.unit)"
                 : usage)
         }
@@ -280,6 +338,23 @@ private struct WidgetRemainingBar: View {
 func remainingFillWidth(ratio: Double, width: CGFloat) -> CGFloat {
     guard ratio.isFinite, width.isFinite else { return 0 }
     return max(0, width) * CGFloat(min(max(ratio, 0), 1))
+}
+
+/// Symbol and word accompany the warning colors.
+struct WidgetStage {
+    let symbol: String
+    let word: String
+    let shortWord: String
+
+    init?(percent: Int) {
+        if percent <= 15 {
+            (symbol, word, shortWord) = ("exclamationmark.octagon.fill", "残りわずか", "わずか")
+        } else if percent <= 35 {
+            (symbol, word, shortWord) = ("exclamationmark.triangle.fill", "注意", "注意")
+        } else {
+            return nil
+        }
+    }
 }
 
 private func percentColor(_ percent: Int) -> Color {

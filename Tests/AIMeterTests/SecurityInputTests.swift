@@ -91,8 +91,8 @@ final class SecurityInputTests: XCTestCase {
     func testMutatedMetricsAndDecodedSnapshotCannotTrap() throws {
         var metric = PeriodUsageMetric(period: .monthly, usedTokens: 50, limitTokens: 100, serverUsedPercent: 25)
         XCTAssertTrue(metric.isValid)
-        XCTAssertEqual(metric.effectiveLimitTokens, 200)
-        XCTAssertEqual(metric.remainingTokens, 150)
+        XCTAssertEqual(metric.effectiveLimitTokens, 0)
+        XCTAssertEqual(metric.remainingTokens, 0)
         for bad in [Double.nan, Double.infinity, -1, 1e100] {
             metric.serverUsedPercent = bad
             XCTAssertFalse(metric.isValid)
@@ -105,7 +105,7 @@ final class SecurityInputTests: XCTestCase {
         XCTAssertEqual(metric.remainingTokens, 0)
         metric.usedTokens = UsageNumber.maximumCount
         metric.serverUsedPercent = 1
-        XCTAssertFalse(metric.isValid) // Inferred limit is outside the supported domain.
+        XCTAssertTrue(metric.isValid) // No limit is inferred from an official percentage.
         XCTAssertEqual(metric.effectiveLimitTokens, 0)
 
         let url = try write("snapshot.json", "{\"openaiUsedTokens\":\(Int.min)}")
@@ -163,16 +163,15 @@ final class SecurityInputTests: XCTestCase {
         _ = try write(".claude.json", "{\"projects\":{\"test\":{\"lastTotalInputTokens\":10,\"lastTotalOutputTokens\":5}}}")
         let result = try await LocalUsageCollector.collectAndSave(targetFileURL: root.appendingPathComponent("usage.json"), home: root)
         XCTAssertEqual(result.geminiUsedTokens, 20)
-        XCTAssertEqual(result.providers?["claude"]?.usedByPeriod?.monthly, 15)
+        XCTAssertEqual(result.providers?["claude"]?.usedByPeriod?.monthly, 0)
         XCTAssertEqual(result.openaiUsedTokens, 0)
         XCTAssertEqual(result.detectedProviders, ["claude"])
         _ = try write(".gemini/tmp/a/chats/chat.json", """
         {"messages":[{"timestamp":"\(timestamp)","tokens":{"input":\(Int.min)}}]}
         """)
-        do {
-            _ = try await LocalUsageCollector.collectAndSave(targetFileURL: root.appendingPathComponent("other.json"), home: root)
-            XCTFail("Invalid auxiliary input accepted")
-        } catch {}
+        let rejected = try await LocalUsageCollector.collectAndSave(targetFileURL: root.appendingPathComponent("other.json"), home: root)
+        XCTAssertNil(rejected.geminiUsedTokens, "Invalid auxiliary input is not a measured zero")
+        XCTAssertEqual(rejected.incompleteProviders, ["gemini"])
     }
 
     func testGrokPercentageIsActuallyValidated() throws {
@@ -180,7 +179,7 @@ final class SecurityInputTests: XCTestCase {
         let key = "O5SWK23MPEWXK43BM5SS4Y3BMNUGK"
         let url = try write("\(key).blob", "{\"value\":{\"reading\":{\"usage\":{\"percentUsed\":25}}}}")
         XCTAssertTrue(scan("grokbot", url).isValid)
-        XCTAssertEqual(scan("grokbot", url).previewCount, 2_500_000)
+        XCTAssertEqual(scan("grokbot", url).previewCount, 0)
         _ = try write("\(key).blob", "{\"value\":{\"reading\":{\"usage\":{\"percentUsed\":1e100}}}}")
         XCTAssertFalse(scan("grokbot", url).isValid)
     }
@@ -332,18 +331,15 @@ final class SecurityInputTests: XCTestCase {
         XCTAssertThrowsError(try BoundedInput().data(at: fifo))
     }
 
-    func testBudgetFailurePreservesPreviousSnapshotAndIsNotValidEmptyScan() async throws {
-        let snapshot = try write("usage.json", "{\"source\":\"previous\"}")
+    func testBudgetFailurePreservesPreviousValuesAndIsNotValidEmptyScan() async throws {
+        let snapshot = try write("usage.json", "{\"openaiUsedTokens\":7}")
         let log = try write(".codex/sessions/log.jsonl", codex("100"))
-        let before = try Data(contentsOf: snapshot)
         var limits = BoundedInput.Limits()
         limits.lineBytes = 10
         XCTAssertFalse(scan("openai", log, limits: limits).isValid)
-        do {
-            _ = try await LocalUsageCollector.collectAndSave(targetFileURL: snapshot, home: root, limits: limits)
-            XCTFail("Budget failure must propagate")
-        } catch {}
-        XCTAssertEqual(try Data(contentsOf: snapshot), before)
+        let result = try await LocalUsageCollector.collectAndSave(targetFileURL: snapshot, home: root, limits: limits)
+        XCTAssertEqual(result.openaiUsedTokens, 7)
+        XCTAssertEqual(result.incompleteProviders, ["openai"])
     }
 
     func testMalformedSavedProvidersDoNotCrashOrDiscardValidProviders() async throws {
@@ -402,13 +398,13 @@ final class SecurityInputTests: XCTestCase {
         XCTAssertThrowsError(try BoundedInput.writeRegularFileAtomically(Data("{}".utf8), to: symlinkDest))
     }
 
-    func testSymlinkedRootDirectoryAndSymlinkedWALAreRejected() throws {
+    func testSymlinkedRootDirectoryIsResolvedAndSymlinkedWALIsRejected() throws {
         let realDir = root.appendingPathComponent("real-sessions")
         _ = try write("real-sessions/test.jsonl", codex("100"))
         let symlinkDir = root.appendingPathComponent("symlink-sessions")
         try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
         XCTAssertThrowsError(try BoundedInput().files(at: symlinkDir))
-        XCTAssertFalse(scan("openai", symlinkDir).isValid)
+        XCTAssertEqual(scan("openai", symlinkDir).previewCount, 102)
 
         let dbURL = try database("wal-symlink.vscdb", sql: """
         CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value BLOB);

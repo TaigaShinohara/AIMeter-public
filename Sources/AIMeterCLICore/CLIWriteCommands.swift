@@ -160,31 +160,14 @@ extension CLIContext {
         // Custom service: rewrite the same JSON document the GUI saves.
         // A document that exists but does not decode is never overwritten:
         // replacing it would silently drop every custom service.
-        let raw = environment.defaults.string(forKey: "customSubscriptionsJSON")
-        var list = customSubscriptions()
-        if raw != nil, list.isEmpty {
-            // loadCustomSubscriptions collapses decode failure to []; a
-            // non-empty raw value that yields no entries here can also be
-            // a legitimately empty "[]", so re-check by decoding directly.
-            let decodes = raw.flatMap { $0.data(using: .utf8) }
-                .map { (try? JSONDecoder().decode([CustomSubscriptionConfig].self, from: $0)) != nil } ?? false
-            guard decodes else {
-                throw CLIError.appFailure(
-                    "カスタムサービス設定（customSubscriptionsJSON）の形式が不正なため、書き込めませんでした。設定を失わないよう、アプリの設定画面で確認してください。",
-                    code: "custom_subscriptions_invalid"
-                )
-            }
-        }
-        guard let index = list.firstIndex(where: { $0.id == service.id }) else {
+        // Only the target entry's flag changes; entries this version cannot
+        // read are written back as they were.
+        guard let raw = environment.defaults.string(forKey: "customSubscriptionsJSON"),
+              let string = CustomSubscriptionConfig.settingEnabled(enabled, id: service.id, in: raw) else {
             throw CLIError.appFailure(
-                "カスタムサービス \(service.id) の設定が見つかりませんでした。",
+                "カスタムサービス \(service.id) の設定を読み取れないため、書き込めませんでした。アプリの設定画面で確認してください。",
                 code: "custom_subscriptions_invalid"
             )
-        }
-        list[index].isEnabled = enabled
-        guard let data = try? JSONEncoder().encode(list),
-              let string = String(data: data, encoding: .utf8) else {
-            throw CLIError.appFailure("カスタムサービス設定の保存に失敗しました。", code: "custom_subscriptions_invalid")
         }
         environment.defaults.set(string, forKey: "customSubscriptionsJSON")
     }
@@ -204,12 +187,13 @@ extension CLIContext {
             ("service_id", .string(service.id)),
             ("previous_enabled", .bool(previousEnabled)),
             ("enabled", .bool(enabled)),
+            ("current_enabled", .bool(service.isEnabled)),
             ("changed", .bool(changed)),
             ("dry_run", .bool(dryRun)),
             ("idempotent_replay", .bool(idempotentReplay)),
             ("idempotency_key", idempotencyKey.map { .string($0) } ?? .null),
             ("idempotency_recorded", .bool(idempotencyRecorded)),
-            ("note", .string("設定はアプリと同じ保存先（GitHub 配布版の設定ドメイン）に書き込まれます。アプリ実行中の場合は、アプリ側の設定読み取り・再起動のタイミングで反映されます。"))
+            ("note", .string("設定はアプリと同じ保存先（GitHub 配布版の設定ドメイン）に書き込まれます。アプリ実行中の場合は、遅くとも次の更新（約60秒後）で反映されます。"))
         ])
     }
 
@@ -223,7 +207,7 @@ extension CLIContext {
     ) -> String {
         let state: (Bool) -> String = { $0 ? "有効" : "無効" }
         if idempotentReplay {
-            return "\(service.name) (\(service.id)): 冪等キーにより前回の結果を返しました（現在 \(state(enabled))、前回の変更 \(changed ? "あり" : "なし")）"
+            return "\(service.name) (\(service.id)): 冪等キーにより前回の結果を返しました（現在 \(state(service.isEnabled))、前回の要求 \(state(enabled))、前回の変更 \(changed ? "あり" : "なし")）"
         }
         if dryRun {
             return "ドライラン: \(service.name) (\(service.id)): \(state(previousEnabled)) → \(state(enabled))（\(changed ? "変更されます" : "変更なし")）"
@@ -298,9 +282,7 @@ extension CLIContext {
         // Widget snapshot: decodable and on the current schema version.
         if !fileManager.fileExists(atPath: widgetFileURL.path) {
             checks.append(VerifyCheck(id: "widget_file", status: .skipped, message: "ウィジェット共有ファイルはまだありません（アプリが未書き込みの状態です）。"))
-        } else if let data = try? BoundedInput().data(at: widgetFileURL),
-                  (try? JSONSerialization.jsonObject(with: data)) != nil,
-                  (try? JSONDecoder().decode(AIMeterWidgetSnapshot.self, from: data)) != nil {
+        } else if (try? SharedStore.readWidgetSnapshot(at: widgetFileURL)) != nil {
             if let version = rawWidgetSchemaVersion(), version != 4 {
                 checks.append(VerifyCheck(
                     id: "widget_file", status: .fail,
@@ -313,7 +295,7 @@ extension CLIContext {
         } else {
             checks.append(VerifyCheck(
                 id: "widget_file", status: .fail,
-                message: "ウィジェット共有ファイルはありますが、デコードできません（破損の可能性があります）。",
+                message: "ウィジェット共有ファイルはありますが、Widget が受け付けない内容です（破損の可能性があります）。",
                 remedy: "\(widgetFileURL.path) を削除してアプリを起動し直すと再生成されます。"
             ))
         }
@@ -354,7 +336,7 @@ extension CLIContext {
         // toggles must be real booleans when present (a malformed value is
         // treated as "not permitted" by the app's own reader).
         var preferenceProblems: [String] = []
-        for key in ["showOpenAISection", "showGeminiSection"] {
+        for key in ["showOpenAISection", "showGeminiSection", "showAntigravitySection"] {
             if let value = environment.defaults.object(forKey: key) {
                 guard let number = value as? NSNumber,
                       CFGetTypeID(number) == CFBooleanGetTypeID() else {

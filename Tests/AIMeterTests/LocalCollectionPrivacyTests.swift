@@ -119,7 +119,8 @@ final class LocalCollectionPrivacyTests: XCTestCase {
         limits.jsonBytes = 256
         let result = try await LocalUsageCollector.collectAndSave(targetFileURL: destination,
                                                                   enabledProviderIDs: ["grokbot"], home: home, limits: limits)
-        XCTAssertEqual(result.providers?["grokbot"]?.usedByPeriod?.weekly, 2_500_000)
+        XCTAssertEqual(result.providers?["grokbot"]?.serverUsedPercentByPeriod?.weekly, 25)
+        XCTAssertNil(result.providers?["grokbot"]?.usedByPeriod, "A percentage is not a token count")
         XCTAssertEqual(result.providers?["grokbot"]?.status, "Grok Bot")
         XCTAssertFalse(try String(contentsOf: destination, encoding: .utf8).contains(canary))
     }

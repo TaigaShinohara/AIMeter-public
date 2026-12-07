@@ -97,6 +97,65 @@ enum LocalUsageCollector {
         return current
     }
 
+    /// Resolve a user-chosen or default root once. Links found below it stay rejected.
+    static func resolvedRoot(_ url: URL) -> URL {
+        guard let path = Darwin.realpath(url.path, nil) else { return url }
+        defer { free(path) }
+        return URL(fileURLWithPath: String(cString: path))
+    }
+
+    private static func rootURL(_ customPath: String?, default fallback: URL) -> URL {
+        guard let customPath, !customPath.isEmpty else { return resolvedRoot(fallback) }
+        return resolvedRoot(URL(fileURLWithPath: (customPath as NSString).expandingTildeInPath))
+    }
+
+    /// Collects what was left out. Collectors without one stay all-or-nothing.
+    final class ScanReport {
+        var skipped = 0
+        var readFiles = 0
+        var failedFiles = 0
+        var firstError: Error?
+        var isPartial: Bool { skipped > 0 || failedFiles > 0 }
+    }
+
+    /// Isolate one file's failure. Cancellation and spent scan budgets still stop the scan.
+    private static func isolated(_ input: BoundedInput, _ report: ScanReport?, _ body: () throws -> Void) throws {
+        do {
+            try body()
+            report?.readFiles += 1
+        } catch {
+            guard let report, !(error is CancellationError), !input.isExhausted else { throw error }
+            report.failedFiles += 1
+            if report.firstError == nil { report.firstError = error }
+        }
+    }
+
+    private static func listFiles(_ root: URL, _ input: BoundedInput, _ report: ScanReport?,
+                                  includeHidden: Bool = false,
+                                  allowedHiddenNames: Set<String> = []) throws -> [URL] {
+        try input.files(at: root, includeHidden: includeHidden, allowedHiddenNames: allowedHiddenNames,
+                        onUnreadable: report.map { report in { report.skipped += 1 } })
+            .sorted { $0.path < $1.path }
+    }
+
+    private static func modified(_ url: URL, since cutoff: Date) -> Bool {
+        var info = stat()
+        guard Darwin.lstat(url.path, &info) == 0 else { return false }
+        return Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)
+                    + Double(info.st_mtimespec.tv_nsec) / 1e9) >= cutoff
+    }
+
+    private static func lineRecords<Record>(_ url: URL, kind: String, markers: [String],
+                                            includingFirstLine: Bool = false, input: BoundedInput,
+                                            report: ScanReport?, cache: UsageFileCache?,
+                                            parse: (String) throws -> Record?) throws -> [Record] {
+        // Strict scans never reuse earlier results.
+        let cache = report == nil ? nil : cache
+        return try (cache ?? UsageFileCache()).lineRecords(url, kind: kind, markers: markers,
+                                                           includingFirstLine: includingFirstLine, input: input,
+                                                           report: report, parse: parse)
+    }
+
     // MARK: - Validation Result Struct
     struct ProviderPathScanResult: Equatable {
         var isValid: Bool
@@ -123,41 +182,46 @@ enum LocalUsageCollector {
         let cutoff = cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)
         var malformedRecords = 0
         var inconsistentCounters = false
-        let parsed = try collectCodexRows(now: now, cutoffs: cutoffs, chronologicalRateLimits: true,
-                                          rejectCounterRegression: true,
-                                          onCounterInconsistency: { inconsistentCounters = true }) { startFile, accept in
-            _ = try StoreSafeFileTree.read(rootDirectoryFD: rootFD, limits: limits,
-                includeFile: { path, metadata in
-                    guard let name = path.last, !name.hasPrefix(".") else { return false }
-                    return name.hasSuffix(".jsonl") && metadata.modificationTime >= cutoff
-                }, descendDirectory: { path, _ in
-                    guard let name = path.last else { return false }
-                    return !name.hasPrefix(".")
-                }, beforeOpen: beforeOpen, visitFile: { _, _, nextChunk in
-                    startFile()
-                    var usageUntrustedInFile = false
-                    try readStoreCodexLines(nextChunk: nextChunk, lineLimit: limits.lineBytes) { line in
-                        switch classifyStoreCodexLine(line) {
-                        case .irrelevant:
-                            break
-                        case let .malformed(usageMayBeInvalid):
-                            malformedRecords += 1
-                            // The malformed event could be a cumulative usage
-                            // point. Do not shift its unknown increment to the
-                            // timestamp of a later event from the same file.
-                            if usageMayBeInvalid { usageUntrustedInFile = true }
-                        case let .record(sanitized, partial, invalidUsage):
-                            if partial { malformedRecords += 1 }
-                            if invalidUsage { usageUntrustedInFile = true }
-                            if usageUntrustedInFile {
-                                try accept(try removingStoreUsage(from: sanitized))
-                            } else {
-                                try accept(sanitized)
-                            }
+        var codexFiles: [CodexFile] = []
+        _ = try StoreSafeFileTree.read(rootDirectoryFD: rootFD, limits: limits,
+            includeFile: { path, metadata in
+                guard let name = path.last, !name.hasPrefix(".") else { return false }
+                return name.hasSuffix(".jsonl") && metadata.modificationTime >= cutoff
+            }, descendDirectory: { path, _ in
+                guard let name = path.last else { return false }
+                return !name.hasPrefix(".")
+            }, beforeOpen: beforeOpen, visitFile: { path, _, nextChunk in
+                var file = CodexFile(path: path.joined(separator: "/"), records: [])
+                var usageUntrustedInFile = false
+                func accept(_ line: String) throws {
+                    if let record = try parseCodexLine(line) { file.records.append(record) }
+                }
+                try readStoreCodexLines(nextChunk: nextChunk, lineLimit: limits.lineBytes) { line in
+                    switch classifyStoreCodexLine(line) {
+                    case .irrelevant:
+                        // Session identity is needed to recognise forked history.
+                        if line.contains("\"session_meta\"") { try accept(line) }
+                    case let .malformed(usageMayBeInvalid):
+                        malformedRecords += 1
+                        // The malformed event could be a cumulative usage
+                        // point. Do not shift its unknown increment to the
+                        // timestamp of a later event from the same file.
+                        if usageMayBeInvalid { usageUntrustedInFile = true }
+                    case let .record(sanitized, partial, invalidUsage):
+                        if partial { malformedRecords += 1 }
+                        if invalidUsage { usageUntrustedInFile = true }
+                        if usageUntrustedInFile {
+                            try accept(try removingStoreUsage(from: sanitized))
+                        } else {
+                            try accept(sanitized)
                         }
                     }
-                })
-        }
+                }
+                codexFiles.append(file)
+            })
+        let parsed = try aggregateCodex(codexFiles.sorted { $0.path < $1.path }, now: now, cutoffs: cutoffs,
+                                        chronologicalRateLimits: true, rejectCounterRegression: true,
+                                        onCounterInconsistency: { inconsistentCounters = true })
         let hasUsage = parsed.validRecords > 0
         let hasQuota = parsed.serverPct != nil || parsed.resetAt != nil
         let partial = malformedRecords > 0 || inconsistentCounters
@@ -372,23 +436,26 @@ enum LocalUsageCollector {
                                enabledProviderIDs: Set<String>? = nil,
                                commitPermit: IntegrationPermit? = nil,
                                home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                               limits: BoundedInput.Limits = .init()) async throws -> LocalUsageData {
+                               limits: BoundedInput.Limits = .init(),
+                               cache: UsageFileCache = .shared) async throws -> LocalUsageData {
         let now = Date()
         let cutoffs = calculateCutoffs(now: now)
         let destination = targetFileURL ?? targetURL
 
         // Run collector on utility queue
         let worker = Task.detached(priority: .utility) {
-            let input = BoundedInput(limits: limits)
             let enabledIDs = enabledProviderIDs.map { Set($0.map(baseProviderID)) }
             func enabled(_ id: String) -> Bool { enabledIDs?.contains(baseProviderID(id)) ?? true }
             var existingProviders: [String: CustomProviderUsageJSON] = [:]
+            var previous: LocalUsageData?
+            let snapshotInput = BoundedInput(limits: limits)
             if enabledIDs?.isEmpty != true,
-               let existingData = try input.dataIfPresent(at: destination),
-               let existingRoot = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any],
-               let provs = existingRoot["providers"] as? [String: Any] {
+               let existingData = try snapshotInput.dataIfPresent(at: destination),
+               let existingRoot = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
                 let decoder = JSONDecoder()
-                for (k, v) in provs {
+                previous = try? decoder.decode(LocalUsageData.self, from: existingData)
+                if (try? previous?.validateNumbers()) == nil { previous = nil }
+                for (k, v) in existingRoot["providers"] as? [String: Any] ?? [:] {
                     let base = baseProviderID(k)
                     // Native providers have one canonical result. Old clone
                     // cache rows must not override that result after an OFF.
@@ -408,19 +475,46 @@ enum LocalUsageCollector {
                 }
             }
 
-            let codex = try (enabled("openai") ? collectCodex(now: now, cutoffs: cutoffs, customPath: customPaths["openai"] ?? customPaths["codex"], home: home, input: input) : nil)
-            let gemini = try (enabled("gemini") ? collectGemini(now: now, cutoffs: cutoffs, customPath: customPaths["gemini"], home: home, input: input) : nil)
-            let claude = try (enabled("claude") ? collectClaude(now: now, cutoffs: cutoffs, customPath: customPaths["claude"], home: home, input: input) : nil)
-            let grok = try (enabled("grokbot") ? collectGrokBot(now: now, cutoffs: cutoffs, customPath: customPaths["grokbot"], home: home, input: input) : nil)
-            let copilot = try (enabled("copilot") ? collectCopilot(now: now, cutoffs: cutoffs, customPath: customPaths["copilot"], home: home, input: input) : nil)
-            let windsurf = try (enabled("windsurf") ? collectWindsurf(customPath: customPaths["windsurf"], home: home, input: input) : nil)
-            let cursor = try (enabled("cursor") ? collectCursor(now: now, cutoffs: cutoffs, customPath: customPaths["cursor"], home: home, input: input) : nil)
+            var incomplete: Set<String> = []
+            var failed: Set<String> = []
+            var attempted = 0
+            var firstFailure: Error?
+            // Each provider has its own budget so one oversized history cannot stop the others.
+            func run<Value>(_ id: String, _ body: (BoundedInput, ScanReport) throws -> Value) throws -> Value? {
+                guard enabled(id) else { return nil }
+                attempted += 1
+                let report = ScanReport()
+                do {
+                    let value = try body(BoundedInput(limits: limits), report)
+                    if report.isPartial { incomplete.insert(id) }
+                    // Nothing readable is a failure, not a measured zero.
+                    if report.failedFiles > 0, report.readFiles == 0, let error = report.firstError { throw error }
+                    return value
+                } catch {
+                    if error is CancellationError { throw error }
+                    incomplete.insert(id)
+                    failed.insert(id)
+                    if firstFailure == nil { firstFailure = error }
+                    return nil
+                }
+            }
 
-            if let claude { existingProviders["claude"] = claude }
-            if let grok { existingProviders["grokbot"] = grok }
-            if let copilot { existingProviders["copilot"] = copilot }
-            if let windsurf { existingProviders["windsurf"] = windsurf }
-            if let cursor { existingProviders["cursor"] = cursor }
+            let codex = try run("openai") { try collectCodex(now: now, cutoffs: cutoffs, customPath: customPaths["openai"] ?? customPaths["codex"], home: home, input: $0, report: $1, cache: cache) }
+            let gemini = try run("gemini") { try collectGemini(now: now, cutoffs: cutoffs, customPath: customPaths["gemini"], home: home, input: $0, report: $1, cache: cache) }
+            let claude = try run("claude") { try collectClaude(now: now, cutoffs: cutoffs, customPath: customPaths["claude"], home: home, input: $0, report: $1, cache: cache) }
+            let grok = try run("grokbot") { try collectGrokBot(now: now, cutoffs: cutoffs, customPath: customPaths["grokbot"], home: home, input: $0, report: $1) }
+            let copilot = try run("copilot") { try collectCopilot(now: now, cutoffs: cutoffs, customPath: customPaths["copilot"], home: home, input: $0, report: $1, cache: cache) }
+            let windsurf = try run("windsurf") { input, _ in try collectWindsurf(customPath: customPaths["windsurf"], home: home, input: input) }
+            let cursor = try run("cursor") { try collectCursor(now: now, cutoffs: cutoffs, customPath: customPaths["cursor"], home: home, input: $0, report: $1) }
+
+            if attempted > 0, failed.count == attempted, let firstFailure { throw firstFailure }
+
+            // A failed provider keeps its saved values; one that is simply absent does too.
+            if let value = claude ?? nil { existingProviders["claude"] = value }
+            if let value = grok ?? nil { existingProviders["grokbot"] = value }
+            if let value = copilot ?? nil { existingProviders["copilot"] = value }
+            if let value = windsurf ?? nil { existingProviders["windsurf"] = value }
+            if let value = cursor ?? nil { existingProviders["cursor"] = value }
 
             var detected = detectInstalledProviders(home: home, enabledProviderIDs: enabledIDs)
             for (pid, cp) in customPaths where !cp.isEmpty && enabled(pid) {
@@ -430,34 +524,38 @@ enum LocalUsageCollector {
                 }
             }
 
+            let keptCodex = failed.contains("openai") ? previous : nil
+            let keptGemini = failed.contains("gemini") ? previous : nil
             let isoNow = isoFormatterStandard.string(from: now)
             let payload = LocalUsageData(
-                openaiUsedTokens: codex.map { $0.used.monthly ?? 0 },
-                openaiCostUSD: codex?.cost,
-                geminiUsedTokens: gemini.map { $0.used.monthly ?? 0 },
-                geminiCostUSD: gemini?.cost,
-                openaiUsedByPeriod: codex?.used,
-                geminiUsedByPeriod: gemini?.used,
-                openaiServerUsedPercentByPeriod: codex?.serverPct,
-                openaiResetAtByPeriod: codex?.resetAt,
-                openaiPlanType: codex?.planType,
+                openaiUsedTokens: codex.map { $0.used.monthly ?? 0 } ?? keptCodex?.openaiUsedTokens,
+                openaiCostUSD: codex?.cost ?? keptCodex?.openaiCostUSD,
+                geminiUsedTokens: gemini.map { $0.used.monthly ?? 0 } ?? keptGemini?.geminiUsedTokens,
+                geminiCostUSD: gemini?.cost ?? keptGemini?.geminiCostUSD,
+                openaiUsedByPeriod: codex?.used ?? keptCodex?.openaiUsedByPeriod,
+                geminiUsedByPeriod: gemini?.used ?? keptGemini?.geminiUsedByPeriod,
+                openaiServerUsedPercentByPeriod: codex.map { $0.serverPct } ?? keptCodex?.openaiServerUsedPercentByPeriod,
+                openaiResetAtByPeriod: codex.map { $0.resetAt } ?? keptCodex?.openaiResetAtByPeriod,
+                openaiPlanType: codex.map { $0.planType } ?? keptCodex?.openaiPlanType.map { safePlan($0, provider: "openai") },
                 openaiCreditBalance: nil,
                 providers: existingProviders,
                 detectedProviders: detected,
                 source: "local_logs_native",
-                updatedAt: isoNow
+                updatedAt: isoNow,
+                incompleteProviders: incomplete.isEmpty ? nil : incomplete.sorted()
             )
 
             try payload.validateNumbers()
             if let commitPermit {
                 try commitPermit.withPermission {
-                    try input.check()
+                    try Task.checkCancellation()
                     try saveAtomically(payload: payload, to: destination)
                 }
             } else {
-                try input.check()
+                try Task.checkCancellation()
                 try saveAtomically(payload: payload, to: destination)
             }
+            cache.prune()
             return payload
         }
         return try await withTaskCancellationHandler {
@@ -475,7 +573,12 @@ enum LocalUsageCollector {
                                 home: URL = FileManager.default.homeDirectoryForCurrentUser,
                                 limits: BoundedInput.Limits = .init()) -> ProviderPathScanResult {
         do {
-            return try scanPath(providerId: providerId, path: path, home: home, input: BoundedInput(limits: limits))
+            let report = ScanReport()
+            var result = try scanPath(providerId: providerId, path: path, home: home,
+                                      input: BoundedInput(limits: limits), report: report)
+            if report.failedFiles > 0, report.readFiles == 0, let error = report.firstError { throw error }
+            if result.isValid, report.isPartial { result.message += "（一部を読み飛ばしました）" }
+            return result
         } catch {
             let message = error is CancellationError ? "検証を中止しました"
                 : (error as? BoundedInput.Failure)?.errorDescription ?? "対象ログを読み込めませんでした。場所とアクセス権を確認してください"
@@ -484,8 +587,8 @@ enum LocalUsageCollector {
         }
     }
 
-    private static func scanPath(providerId: String, path: String, home: URL, input: BoundedInput) throws -> ProviderPathScanResult {
-        let expanded = (path as NSString).expandingTildeInPath
+    private static func scanPath(providerId: String, path: String, home: URL, input: BoundedInput, report: ScanReport) throws -> ProviderPathScanResult {
+        let expanded = resolvedRoot(URL(fileURLWithPath: (path as NSString).expandingTildeInPath)).path
         var scanRootInfo = stat()
         guard Darwin.lstat(expanded, &scanRootInfo) == 0 else {
             return ProviderPathScanResult(isValid: false, message: "指定されたファイルまたはディレクトリが存在しません", previewCount: 0, statusNote: nil)
@@ -508,7 +611,7 @@ enum LocalUsageCollector {
                 return ProviderPathScanResult(isValid: false, message: "Windsurfの有効な state.vscdb が見つかりませんでした", previewCount: 0, statusNote: nil)
             }
         case "claude":
-            let c = try collectClaude(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input)
+            let c = try collectClaude(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input, report: report)
             let tokens = c.usedByPeriod?.monthly ?? 0
             if tokens > 0 {
                 return ProviderPathScanResult(
@@ -521,21 +624,21 @@ enum LocalUsageCollector {
                 return ProviderPathScanResult(isValid: true, message: "ディレクトリを確認しました（直近30日のログ: 0 tokens）", previewCount: 0, statusNote: c.status)
             }
         case "cursor":
-            if let cur = try collectCursor(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input) {
+            if let cur = try collectCursor(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input, report: report) {
                 let reqs = cur.usedByPeriod?.monthly ?? 0
                 return ProviderPathScanResult(isValid: true, message: "正常に読み込みました (\(reqs) リクエスト)", previewCount: reqs, statusNote: cur.status)
             } else {
                 return ProviderPathScanResult(isValid: false, message: "Cursorの有効なログが見つかりませんでした", previewCount: 0, statusNote: nil)
             }
         case "copilot":
-            if let cop = try collectCopilot(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input) {
+            if let cop = try collectCopilot(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input, report: report) {
                 let reqs = cop.usedByPeriod?.monthly ?? 0
                 return ProviderPathScanResult(isValid: true, message: "正常に読み込みました (\(reqs) リクエスト)", previewCount: reqs, statusNote: cop.status)
             } else {
                 return ProviderPathScanResult(isValid: false, message: "Copilotの有効な events.jsonl が見つかりませんでした", previewCount: 0, statusNote: nil)
             }
         case "openai", "codex":
-            let cod = try collectCodex(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input)
+            let cod = try collectCodex(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input, report: report)
             let tokens = cod.used.monthly ?? 0
             return ProviderPathScanResult(
                 isValid: true,
@@ -544,7 +647,7 @@ enum LocalUsageCollector {
                 statusNote: cod.planType ?? "実ログ"
             )
         case "gemini":
-            let gem = try collectGemini(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input)
+            let gem = try collectGemini(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input, report: report)
             let tokens = gem.used.monthly ?? 0
             return ProviderPathScanResult(
                 isValid: true,
@@ -553,7 +656,7 @@ enum LocalUsageCollector {
                 statusNote: "実ログ"
             )
         case "grokbot":
-            let grok = try collectGrokBot(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input)
+            let grok = try collectGrokBot(now: now, cutoffs: cutoffs, customPath: expanded, home: home, input: input, report: report)
             return ProviderPathScanResult(isValid: grok != nil, message: grok == nil ? "Grokのログが見つかりませんでした" : "正常に読み込みました",
                                           previewCount: grok?.usedByPeriod?.monthly ?? 0, statusNote: grok?.status)
         default:
@@ -566,11 +669,12 @@ enum LocalUsageCollector {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(payload)
-        try BoundedInput.writeRegularFileAtomically(data, to: fileURL)
+        let parent = resolvedRoot(fileURL.deletingLastPathComponent())
+        try BoundedInput.writeRegularFileAtomically(data, to: parent.appendingPathComponent(fileURL.lastPathComponent))
     }
 
     // MARK: - 1. Codex / OpenAI
-    private static func collectCodex(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput) throws -> (
+    typealias CodexResult = (
         used: ProviderPeriodUsageJSON,
         raw: ProviderPeriodUsageJSON,
         cost: Double,
@@ -579,39 +683,91 @@ enum LocalUsageCollector {
         planType: String?,
         creditBalance: Double?,
         validRecords: Int
-    ) {
-        let codexBase: URL
-        if let cp = customPath, !cp.isEmpty {
-            codexBase = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
-        } else {
-            codexBase = home.appendingPathComponent(".codex/sessions")
-        }
+    )
 
-        return try collectCodexRows(now: now, cutoffs: cutoffs) { startFile, accept in
-            for fileURL in try input.files(at: codexBase) {
-                guard fileURL.pathExtension == "jsonl" else { continue }
-                guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
-                      let mdate = attrs.contentModificationDate,
-                      mdate >= (cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)) else { continue }
-                startFile()
-                try input.lines(at: fileURL, containing: "\"token_count\"", body: accept)
-            }
+    private struct CodexTotals: Hashable { var input, cached, output: Int }
+    private struct CodexEvent {
+        var timestamp: String
+        var date: Date?
+        var totals: CodexTotals?
+        var last: CodexTotals?
+        var hasCounts: Bool
+        var rateLimits: [String: Any]?
+    }
+    private enum CodexRecord {
+        case session(id: String?, forkedFrom: String?)
+        case event(CodexEvent)
+    }
+    private struct CodexFile {
+        var path: String
+        var records: [CodexRecord]
+        var session: (id: String?, forkedFrom: String?) {
+            for case let .session(id, forkedFrom) in records { return (id, forkedFrom) }
+            return (nil, nil)
         }
     }
 
-    private static func collectCodexRows(now: Date, cutoffs: [String: Date], chronologicalRateLimits: Bool = false,
-                                         rejectCounterRegression: Bool = false,
-                                         onCounterInconsistency: @escaping () -> Void = {},
-                                         scan: (_ startFile: @escaping () -> Void, _ accept: @escaping (String) throws -> Void) throws -> Void) throws -> (
-        used: ProviderPeriodUsageJSON,
-        raw: ProviderPeriodUsageJSON,
-        cost: Double,
-        serverPct: ProviderPeriodPercentJSON?,
-        resetAt: ProviderPeriodUsageJSON?,
-        planType: String?,
-        creditBalance: Double?,
-        validRecords: Int
-    ) {
+    private static func parseCodexLine(_ line: String) throws -> CodexRecord? {
+        guard let lineData = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+              let payload = obj["payload"] as? [String: Any] else { return nil }
+        if obj["type"] as? String == "session_meta" {
+            return .session(id: payload["id"] as? String, forkedFrom: payload["forked_from_id"] as? String)
+        }
+        guard payload["type"] as? String == "token_count" else { return nil }
+
+        let tsStr = obj["timestamp"] as? String ?? ""
+        var event = CodexEvent(timestamp: tsStr, date: parseISODate(tsStr), totals: nil, last: nil,
+                               hasCounts: false, rateLimits: payload["rate_limits"] as? [String: Any])
+        if let info = payload["info"] as? [String: Any],
+           let tot = info["total_token_usage"] as? [String: Any], event.date != nil {
+            func totals(_ value: [String: Any]) throws -> CodexTotals {
+                CodexTotals(input: try UsageNumber.count(value["input_tokens"]),
+                            cached: try UsageNumber.count(value["cached_input_tokens"]),
+                            output: try UsageNumber.count(value["output_tokens"]))
+            }
+            event.totals = try totals(tot)
+            event.last = try (info["last_token_usage"] as? [String: Any]).map(totals)
+            event.hasCounts = (tot["input_tokens"] != nil && !(tot["input_tokens"] is NSNull)) ||
+                (tot["output_tokens"] != nil && !(tot["output_tokens"] is NSNull))
+        }
+        return .event(event)
+    }
+
+    private static func collectCodex(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput,
+                                     report: ScanReport? = nil, cache: UsageFileCache? = nil) throws -> CodexResult {
+        var roots = [rootURL(customPath, default: home.appendingPathComponent(".codex/sessions"))]
+        // Archiving moves a session out of the default folder. A chosen folder is read as given.
+        if (customPath ?? "").isEmpty {
+            roots.append(resolvedRoot(home.appendingPathComponent(".codex/archived_sessions")))
+        }
+        let all = try roots.flatMap { try listFiles($0, input, report) }.filter { $0.pathExtension == "jsonl" }
+        let cutoff = cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)
+
+        var files: [CodexFile] = []
+        var loaded = Set<String>()
+        func load(_ url: URL) throws {
+            guard loaded.insert(url.path).inserted else { return }
+            try isolated(input, report) {
+                let records = try lineRecords(url, kind: "codex", markers: ["\"token_count\""],
+                                              // The first line identifies the session.
+                                              includingFirstLine: true,
+                                              input: input, report: report, cache: cache, parse: parseCodexLine)
+                files.append(CodexFile(path: url.path, records: records))
+            }
+        }
+        for url in all where modified(url, since: cutoff) { try load(url) }
+        // A fork repeats its parent's history, even when the parent is no longer recent.
+        for parent in files.compactMap({ $0.session.forkedFrom }) where !parent.isEmpty {
+            for url in all where url.lastPathComponent.contains(parent) { try load(url) }
+        }
+        return try aggregateCodex(files.sorted { $0.path < $1.path }, now: now, cutoffs: cutoffs)
+    }
+
+    private static func aggregateCodex(_ files: [CodexFile], now: Date, cutoffs: [String: Date],
+                                       chronologicalRateLimits: Bool = false,
+                                       rejectCounterRegression: Bool = false,
+                                       onCounterInconsistency: () -> Void = {}) throws -> CodexResult {
         var usedCounts = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
         var rawCounts = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
         var cost30d: Double = 0.0
@@ -622,83 +778,90 @@ enum LocalUsageCollector {
 
         let cutoff30d = cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)
         var validRecords = 0
-        var prevTuple: (inp: Int, cached: Int, out: Int)?
-        var countersUntrustedInFile = false
-        try scan({ prevTuple = nil; countersUntrustedInFile = false }) { line in
-            guard let lineData = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                  let payload = obj["payload"] as? [String: Any],
-                  payload["type"] as? String == "token_count" else { return }
 
-            let tsStr = obj["timestamp"] as? String ?? ""
-            if let rl = payload["rate_limits"] as? [String: Any] {
-                if chronologicalRateLimits {
-                    if let date = parseISODate(tsStr), latestRLDate.map({ date > $0 }) ?? true {
-                        latestRLDate = date
+        var historyByID: [String: Set<CodexTotals>] = [:]
+        for file in files {
+            guard let id = file.session.id else { continue }
+            for case let .event(event) in file.records {
+                if let totals = event.totals { historyByID[id, default: []].insert(totals) }
+            }
+        }
+        // Resumed and archived copies keep the original timestamp and totals.
+        struct Seen: Hashable { var timestamp: String; var totals: CodexTotals; var last: CodexTotals? }
+        var seen = Set<Seen>()
+
+        for file in files {
+            let inherited = file.session.forkedFrom.flatMap { historyByID[$0] } ?? []
+            var prevTuple: CodexTotals?
+            var countersUntrustedInFile = false
+            var ownEvents = Set<Seen>()
+            for case let .event(event) in file.records {
+                let tsStr = event.timestamp
+                if let rl = event.rateLimits {
+                    if chronologicalRateLimits {
+                        if let date = event.date, latestRLDate.map({ date > $0 }) ?? true {
+                            latestRLDate = date
+                            latestRL = rl
+                        }
+                    } else if tsStr > latestRLTimestamp {
+                        latestRLTimestamp = tsStr
                         latestRL = rl
                     }
-                } else if tsStr > latestRLTimestamp {
-                    latestRLTimestamp = tsStr
-                    latestRL = rl
                 }
-            }
 
-            guard let info = payload["info"] as? [String: Any],
-                  let tot = info["total_token_usage"] as? [String: Any],
-                  !tsStr.isEmpty,
-                  let dt = parseISODate(tsStr) else { return }
-
-            // A discontinuity makes later cumulative values in this file
-            // ambiguous. Keep the last accepted baseline but discard all
-            // following usage from this file; the next file has a new baseline.
-            if rejectCounterRegression && countersUntrustedInFile { return }
-
-            let curIn = try UsageNumber.count(tot["input_tokens"])
-            let curCached = try UsageNumber.count(tot["cached_input_tokens"])
-            let curOut = try UsageNumber.count(tot["output_tokens"])
-            if rejectCounterRegression, let prev = prevTuple {
-                if curIn < prev.inp || curCached < prev.cached || curOut < prev.out
-                    || curCached - prev.cached > curIn - prev.inp {
-                    countersUntrustedInFile = true
-                    onCounterInconsistency()
-                    return
+                guard let cur = event.totals, let dt = event.date else { continue }
+                // A discontinuity makes later cumulative values in this file
+                // ambiguous. Keep the last accepted baseline but discard all
+                // following usage from this file; the next file has a new baseline.
+                if rejectCounterRegression && countersUntrustedInFile { continue }
+                if rejectCounterRegression, let prev = prevTuple {
+                    if cur.input < prev.input || cur.cached < prev.cached || cur.output < prev.output
+                        || cur.cached - prev.cached > cur.input - prev.input {
+                        countersUntrustedInFile = true
+                        onCounterInconsistency()
+                        continue
+                    }
                 }
-            }
-            if (tot["input_tokens"] != nil && !(tot["input_tokens"] is NSNull)) ||
-               (tot["output_tokens"] != nil && !(tot["output_tokens"] is NSNull)) {
-                validRecords += 1
-            }
-            let curTuple = (inp: curIn, cached: curCached, out: curOut)
-
-            let dIn: Int
-            let dCached: Int
-            let dOut: Int
-
-            if let prev = prevTuple {
-                if prev == curTuple { return }
-                dIn = try UsageNumber.difference(curIn, prev.inp)
-                dCached = try UsageNumber.difference(curCached, prev.cached)
-                dOut = try UsageNumber.difference(curOut, prev.out)
-            } else {
-                dIn = curIn
-                dCached = curCached
-                dOut = curOut
-            }
-            prevTuple = curTuple
-
-            let uncachedIn = try UsageNumber.difference(dIn, dCached)
-            let effective = try UsageNumber.sum([uncachedIn, dOut, dCached / 10])
-            let rawTot = try UsageNumber.add(dIn, dOut)
-
-            for (k, cutoffDate) in cutoffs {
-                if dt >= cutoffDate {
-                    usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], effective)
-                    rawCounts[k] = try UsageNumber.add(rawCounts[k, default: 0], rawTot)
+                if event.hasCounts { validRecords += 1 }
+                let key = Seen(timestamp: tsStr, totals: cur, last: event.last)
+                if inherited.contains(cur) || (seen.contains(key) && !ownEvents.contains(key)) {
+                    prevTuple = cur
+                    continue
                 }
-            }
+                ownEvents.insert(key)
+                seen.insert(key)
 
-            if dt >= cutoff30d {
-                cost30d = try UsageNumber.add(cost30d, (Double(uncachedIn) * 2.50 + Double(dCached) * 0.25 + Double(dOut) * 10.0) / 1_000_000.0)
+                let dIn: Int
+                let dCached: Int
+                let dOut: Int
+                if let prev = prevTuple {
+                    if prev == cur { continue }
+                    dIn = try UsageNumber.difference(cur.input, prev.input)
+                    dCached = try UsageNumber.difference(cur.cached, prev.cached)
+                    dOut = try UsageNumber.difference(cur.output, prev.output)
+                } else {
+                    // Totals may carry over from an earlier file; the last turn does not.
+                    let first = event.last ?? cur
+                    dIn = first.input
+                    dCached = first.cached
+                    dOut = first.output
+                }
+                prevTuple = cur
+
+                let uncachedIn = try UsageNumber.difference(dIn, dCached)
+                let effective = try UsageNumber.sum([uncachedIn, dOut, dCached / 10])
+                let rawTot = try UsageNumber.add(dIn, dOut)
+
+                for (k, cutoffDate) in cutoffs {
+                    if dt >= cutoffDate {
+                        usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], effective)
+                        rawCounts[k] = try UsageNumber.add(rawCounts[k, default: 0], rawTot)
+                    }
+                }
+
+                if dt >= cutoff30d {
+                    cost30d = try UsageNumber.add(cost30d, (Double(uncachedIn) * 2.50 + Double(dCached) * 0.25 + Double(dOut) * 10.0) / 1_000_000.0)
+                }
             }
         }
 
@@ -778,7 +941,62 @@ enum LocalUsageCollector {
     }
 
     // MARK: - 2. Gemini
-    private static func collectGemini(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, storeSources: [String: URL]? = nil) throws -> (
+    private struct GeminiRecord {
+        var date: Date
+        var effective: Int
+        var raw: Int
+        var cost: Double
+        var estimated: Bool
+        var identity: Data?
+    }
+
+    private static func parseGeminiTranscriptLine(_ line: String) throws -> GeminiRecord? {
+        guard line.contains("\"created_at\""),
+              let lineData = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+              let tsStr = obj["created_at"] as? String,
+              let dt = parseISODate(tsStr) else { return nil }
+
+        let inp = try UsageNumber.count(obj["input_tokens"])
+        let cached = try UsageNumber.count(obj["cache_read_tokens"])
+        let out = try UsageNumber.count(obj["output_tokens"])
+        let canonical = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+        let identity = Data(SHA256.hash(data: canonical))
+
+        if try UsageNumber.sum([inp, cached, out]) > 0 {
+            return GeminiRecord(date: dt, effective: try UsageNumber.sum([inp, out, cached / 10]),
+                                raw: try UsageNumber.sum([inp, cached, out]),
+                                cost: (Double(inp) * 1.25 + Double(cached) * 0.3125 + Double(out) * 5.0) / 1_000_000.0,
+                                estimated: false, identity: identity)
+        }
+        let content = (obj["content"] as? String ?? "") + (obj["thinking"] as? String ?? "")
+        let est = content.isEmpty ? 0 : max(1, content.count / 4)
+        return GeminiRecord(date: dt, effective: est, raw: est, cost: Double(est) * 2.0 / 1_000_000.0,
+                            estimated: true, identity: identity)
+    }
+
+    private static func parseGeminiChat(_ data: Data, input: BoundedInput) throws -> [GeminiRecord] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let messages = root["messages"] as? [[String: Any]] else { return [] }
+        return try messages.compactMap { msg in
+            try input.check()
+            guard let tsStr = msg["timestamp"] as? String,
+                  let dt = parseISODate(tsStr),
+                  let tokens = msg["tokens"] as? [String: Any] else { return nil }
+            let tot = try UsageNumber.count(tokens["total"])
+            let cached = try UsageNumber.count(tokens["cached"])
+            let out = try UsageNumber.count(tokens["output"])
+            let inp = try UsageNumber.count(tokens["input"])
+            let uncachedIn = try UsageNumber.difference(inp, cached)
+            return GeminiRecord(date: dt, effective: try UsageNumber.sum([uncachedIn, out, cached / 10]), raw: tot,
+                                cost: (Double(uncachedIn) * 1.25 + Double(cached) * 0.3125 + Double(out) * 5.0) / 1_000_000.0,
+                                estimated: false,
+                                identity: (msg["id"] as? String).map { Data("\($0)|\(tsStr)".utf8) })
+        }
+    }
+
+    private static func collectGemini(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, storeSources: [String: URL]? = nil,
+                                      report: ScanReport? = nil, cache: UsageFileCache? = nil) throws -> (
         used: ProviderPeriodUsageJSON,
         raw: ProviderPeriodUsageJSON,
         cost: Double
@@ -788,16 +1006,22 @@ enum LocalUsageCollector {
         var cost30d: Double = 0.0
 
         let cutoff30d = cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)
+        func add(_ record: GeminiRecord) throws {
+            for (k, cutoffDate) in cutoffs where record.date >= cutoffDate {
+                usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], record.effective)
+                rawCounts[k] = try UsageNumber.add(rawCounts[k, default: 0], record.raw)
+            }
+            if record.date >= cutoff30d { cost30d = try UsageNumber.add(cost30d, record.cost) }
+        }
+
         let agBrainBase: URL?
         if let storeSources {
             agBrainBase = storeSources["gemini.brain"]
-        } else if let cp = customPath, !cp.isEmpty {
-            agBrainBase = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
         } else {
-            agBrainBase = home.appendingPathComponent(".gemini/antigravity/brain")
+            agBrainBase = rootURL(customPath, default: home.appendingPathComponent(".gemini/antigravity/brain"))
         }
 
-        let transcriptFiles = try (agBrainBase.map { try input.files(at: $0, allowedHiddenNames: [".system_generated"]) } ?? []).filter {
+        let transcriptFiles = try (agBrainBase.map { try listFiles($0, input, report, allowedHiddenNames: [".system_generated"]) } ?? []).filter {
             $0.lastPathComponent == "transcript.jsonl" || $0.lastPathComponent == "transcript_full.jsonl"
         }
         let transcriptsBySession = Dictionary(grouping: transcriptFiles) {
@@ -810,105 +1034,47 @@ enum LocalUsageCollector {
             // collapsing genuine repetitions within a file or another session.
             // Different canonical payloads are intentionally not treated as copies.
             var unmatchedOccurrences: [Data: Int] = [:]
-            for (index, fileURL) in files.enumerated() {
-                guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
-                      let mdate = attrs.contentModificationDate,
-                      mdate >= cutoff30d else { continue }
-
-                try input.lines(at: fileURL) { line in
-                    guard line.contains("\"created_at\"") else { return }
-                    guard let lineData = line.data(using: .utf8),
-                          let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                          let tsStr = obj["created_at"] as? String,
-                          let dt = parseISODate(tsStr) else { return }
-
-                    let inp = try UsageNumber.count(obj["input_tokens"])
-                    let cached = try UsageNumber.count(obj["cache_read_tokens"])
-                    let out = try UsageNumber.count(obj["output_tokens"])
-
-                    let effective: Int
-                    let rawTot: Int
-                    let stepCost: Double
-
-                    if try UsageNumber.sum([inp, cached, out]) > 0 {
-                        effective = try UsageNumber.sum([inp, out, cached / 10])
-                        rawTot = try UsageNumber.sum([inp, cached, out])
-                        stepCost = (Double(inp) * 1.25 + Double(cached) * 0.3125 + Double(out) * 5.0) / 1_000_000.0
-                    } else {
-                        let content = (obj["content"] as? String ?? "") + (obj["thinking"] as? String ?? "")
-                        let est = max(1, content.count / 4)
-                        effective = est
-                        rawTot = est
-                        stepCost = (Double(est) * 2.0) / 1_000_000.0
-                    }
-
-                    // Validate every row before copy selection, including duplicate
-                    // candidates. Old rows cannot affect these rolling periods.
-                    guard dt >= cutoff30d else { return }
-                    if files.count > 1 {
-                        let canonical = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
-                        let fingerprint = Data(SHA256.hash(data: canonical))
-                        try input.check()
-                        if index == 0 {
-                            if unmatchedOccurrences[fingerprint] == nil {
-                                guard unmatchedOccurrences.count < input.limits.entries else { throw BoundedInput.Failure.limit }
+            var kept: [GeminiRecord] = []
+            for (index, fileURL) in files.enumerated() where modified(fileURL, since: cutoff30d) {
+                try isolated(input, report) {
+                    let records = try lineRecords(fileURL, kind: "gemini", markers: [], input: input,
+                                                  report: report, cache: cache, parse: parseGeminiTranscriptLine)
+                    for record in records where record.date >= cutoff30d {
+                        if files.count > 1, let fingerprint = record.identity {
+                            try input.check()
+                            if index == 0 {
+                                if unmatchedOccurrences[fingerprint] == nil {
+                                    guard unmatchedOccurrences.count < input.limits.entries else { throw BoundedInput.Failure.limit }
+                                }
+                                unmatchedOccurrences[fingerprint] = try UsageNumber.add(unmatchedOccurrences[fingerprint, default: 0], 1)
+                            } else if let remaining = unmatchedOccurrences[fingerprint], remaining > 0 {
+                                unmatchedOccurrences[fingerprint] = remaining - 1
+                                continue
                             }
-                            unmatchedOccurrences[fingerprint] = try UsageNumber.add(unmatchedOccurrences[fingerprint, default: 0], 1)
-                        } else if let remaining = unmatchedOccurrences[fingerprint], remaining > 0 {
-                            unmatchedOccurrences[fingerprint] = remaining - 1
-                            return
                         }
-                    }
-
-                    for (k, cutoffDate) in cutoffs {
-                        if dt >= cutoffDate {
-                            usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], effective)
-                            rawCounts[k] = try UsageNumber.add(rawCounts[k, default: 0], rawTot)
-                        }
-                    }
-
-                    if dt >= cutoff30d {
-                        cost30d = try UsageNumber.add(cost30d, stepCost)
+                        kept.append(record)
                     }
                 }
             }
+            // Measured counts already include the surrounding text; never add guesses on top.
+            let measured = kept.contains { !$0.estimated }
+            for record in kept where !measured || !record.estimated { try add(record) }
         }
 
         // Gemini tmp chats
-        let chatsBase = storeSources == nil ? home.appendingPathComponent(".gemini/tmp") : storeSources?["gemini.chats"]
-        for fileURL in try (chatsBase.map { try input.files(at: $0) } ?? []) {
-            guard fileURL.pathExtension == "json", fileURL.path.contains("/chats/") else { continue }
-            guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
-                  let mdate = attrs.contentModificationDate,
-                  mdate >= cutoff30d else { continue }
-
-            let fileData = try input.data(at: fileURL)
-            guard
-                  let root = try? JSONSerialization.jsonObject(with: fileData) as? [String: Any],
-                  let messages = root["messages"] as? [[String: Any]] else { continue }
-
-            for msg in messages {
-                try input.check()
-                guard let tsStr = msg["timestamp"] as? String,
-                      let dt = parseISODate(tsStr),
-                      let tokens = msg["tokens"] as? [String: Any] else { continue }
-
-                let tot = try UsageNumber.count(tokens["total"])
-                let cached = try UsageNumber.count(tokens["cached"])
-                let out = try UsageNumber.count(tokens["output"])
-                let inp = try UsageNumber.count(tokens["input"])
-                let uncachedIn = try UsageNumber.difference(inp, cached)
-                let effective = try UsageNumber.sum([uncachedIn, out, cached / 10])
-
-                for (k, cutoffDate) in cutoffs {
-                    if dt >= cutoffDate {
-                        usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], effective)
-                        rawCounts[k] = try UsageNumber.add(rawCounts[k, default: 0], tot)
-                    }
+        let chatsBase = storeSources == nil ? resolvedRoot(home.appendingPathComponent(".gemini/tmp")) : storeSources?["gemini.chats"]
+        var seenMessages = Set<Data>()
+        for fileURL in try (chatsBase.map { try listFiles($0, input, report) } ?? []) {
+            guard fileURL.pathExtension == "json", fileURL.path.contains("/chats/"),
+                  modified(fileURL, since: cutoff30d) else { continue }
+            try isolated(input, report) {
+                let store = report == nil ? UsageFileCache() : cache ?? UsageFileCache()
+                let records = try store.wholeFile(fileURL, kind: "gemini-chat", input: input) {
+                    try parseGeminiChat($0, input: input)
                 }
-
-                if dt >= cutoff30d {
-                    cost30d = try UsageNumber.add(cost30d, (Double(uncachedIn) * 1.25 + Double(cached) * 0.3125 + Double(out) * 5.0) / 1_000_000.0)
+                for record in records {
+                    if let identity = record.identity, !seenMessages.insert(identity).inserted { continue }
+                    try add(record)
                 }
             }
         }
@@ -936,106 +1102,105 @@ enum LocalUsageCollector {
     }
 
     // MARK: - 3. Claude
-    private static func collectClaude(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, storeSources: [String: URL]? = nil) throws -> CustomProviderUsageJSON {
+    private struct ClaudeRecord {
+        var date: Date
+        var key: String?
+        var input, cached, cacheWrite, output: Int
+        var effective: Int
+        var cost: Double
+    }
+
+    /// Cache writes are billed above input: 1.25x for five minutes, 2x for one hour.
+    static func claudeCostUSD(input: Int, cacheRead: Int, cacheWrite: Int, oneHourWrite: Int, output: Int) -> Double {
+        let long = min(oneHourWrite, cacheWrite)
+        return (Double(input) * 3.0 + Double(cacheRead) * 0.30 + Double(cacheWrite - long) * 3.75
+                + Double(long) * 6.0 + Double(output) * 15.0) / 1_000_000.0
+    }
+
+    private static func parseClaudeLine(_ line: String) throws -> ClaudeRecord? {
+        guard let lineData = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { return nil }
+        let tsStr = (obj["timestamp"] as? String) ?? (obj["createdAt"] as? String) ?? ""
+        guard let dt = parseISODate(tsStr) else { return nil }
+
+        let msg = obj["message"] as? [String: Any]
+        var key: String?
+        if let messageID = msg?["id"] as? String, let requestID = obj["requestId"] as? String {
+            key = messageID + ":" + requestID
+        }
+        let usage = (msg?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) ?? [:]
+        let inp = try UsageNumber.count(usage["input_tokens"])
+        let cached = try UsageNumber.count(usage["cache_read_input_tokens"])
+        let write = try UsageNumber.count(usage["cache_creation_input_tokens"])
+        let long = try UsageNumber.count((usage["cache_creation"] as? [String: Any])?["ephemeral_1h_input_tokens"])
+        let out = try UsageNumber.count(usage["output_tokens"])
+        let effective = try UsageNumber.sum([inp, out, write, cached / 10])
+        guard effective > 0 else { return nil }
+        return ClaudeRecord(date: dt, key: key, input: inp, cached: cached, cacheWrite: write, output: out,
+                            effective: effective,
+                            cost: claudeCostUSD(input: inp, cacheRead: cached, cacheWrite: write,
+                                                oneHourWrite: long, output: out))
+    }
+
+    private static func collectClaude(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, storeSources: [String: URL]? = nil,
+                                      report: ScanReport? = nil, cache: UsageFileCache? = nil) throws -> CustomProviderUsageJSON {
         var usedCounts = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
         var cost30d: Double = 0.0
 
         let cutoff30d = cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)
-        let claudeBase: URL
-        if let cp = customPath, !cp.isEmpty {
-            claudeBase = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
-        } else {
-            claudeBase = home.appendingPathComponent(".claude")
-        }
+        let claudeBase = rootURL(customPath, default: home.appendingPathComponent(".claude"))
 
-        // Claude Code can record the same API response on more than one line
-        // (streamed blocks, resumed sessions). Count each message/request once.
-        var seenMessageKeys = Set<String>()
+        // Claude Code records one API response on several lines while streaming
+        // and again in resumed sessions. Count each once, using its latest usage.
+        var responses: [String: ClaudeRecord] = [:]
+        var unkeyed: [ClaudeRecord] = []
 
-        for dirName in [""] {
-            let subDir = dirName.isEmpty ? claudeBase : claudeBase.appendingPathComponent(dirName)
-
-            for fileURL in try input.files(at: subDir) {
-                guard fileURL.pathExtension == "jsonl" else { continue }
-                guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
-                      let mdate = attrs.contentModificationDate,
-                      mdate >= cutoff30d else { continue }
-
-                try input.lines(at: fileURL) { line in
-                    guard line.contains("usage") else { return }
-                    guard let lineData = line.data(using: .utf8),
-                          let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { return }
-
-                    let tsStr = (obj["timestamp"] as? String) ?? (obj["createdAt"] as? String) ?? ""
-                    guard let dt = parseISODate(tsStr) else { return }
-
-                    let msg = obj["message"] as? [String: Any]
-                    if let messageID = msg?["id"] as? String, let requestID = obj["requestId"] as? String,
-                       !seenMessageKeys.insert(messageID + ":" + requestID).inserted {
-                        return
-                    }
-                    let usage = (msg?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) ?? [:]
-
-                    let inp = try UsageNumber.count(usage["input_tokens"])
-                    let cached = try UsageNumber.count(usage["cache_read_input_tokens"])
-                    let out = try UsageNumber.count(usage["output_tokens"])
-                    let effective = try UsageNumber.sum([inp, out, cached / 10])
-                    guard effective > 0 else { return }
-
-                    for (k, cutoffDate) in cutoffs {
-                        if dt >= cutoffDate {
-                            usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], effective)
-                        }
-                    }
-
-                    if dt >= cutoff30d {
-                        cost30d = try UsageNumber.add(cost30d, (Double(inp) * 3.0 + Double(cached) * 0.30 + Double(out) * 15.0) / 1_000_000.0)
-                    }
+        for fileURL in try listFiles(claudeBase, input, report) {
+            guard fileURL.pathExtension == "jsonl", modified(fileURL, since: cutoff30d) else { continue }
+            try isolated(input, report) {
+                let records = try lineRecords(fileURL, kind: "claude", markers: ["\"usage\""], input: input,
+                                              report: report, cache: cache, parse: parseClaudeLine)
+                for record in records {
+                    guard let key = record.key else { unkeyed.append(record); continue }
+                    if let old = responses[key],
+                       (old.output, old.effective) >= (record.output, record.effective) { continue }
+                    responses[key] = record
                 }
             }
         }
-
-        var statusLabel = "Pro"
-        let claudeJSONPath = claudeBase.appendingPathComponent(".claude.json")
-        let defaultClaudeJSON = home.appendingPathComponent(".claude.json")
-        let internalData = try input.dataIfPresent(at: claudeJSONPath)
-        let cData: Data?
-        if let internalData {
-            cData = internalData
-        } else if let storeSources {
-            cData = try storeSources["claude.settings"].map { try input.data(at: $0) }
-        } else if claudeJSONPath == defaultClaudeJSON {
-            cData = nil
-        } else {
-            cData = try input.dataIfPresent(at: defaultClaudeJSON)
+        for record in unkeyed + responses.values {
+            for (k, cutoffDate) in cutoffs where record.date >= cutoffDate {
+                usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], record.effective)
+            }
+            if record.date >= cutoff30d { cost30d = try UsageNumber.add(cost30d, record.cost) }
         }
 
-        if let cData,
-           let cObj = try? JSONSerialization.jsonObject(with: cData) as? [String: Any] {
-            if let tier = cObj["claudeMaxTier"] as? String, tier != "not_max" {
+        // Only the plan is taken from settings: its per-project totals have no
+        // time range and cannot be counted in any period.
+        var statusLabel = "Pro"
+        // Not an `isolated` log read: a readable settings file says nothing about the logs.
+        do {
+            let claudeJSONPath = claudeBase.appendingPathComponent(".claude.json")
+            let defaultClaudeJSON = resolvedRoot(home.appendingPathComponent(".claude.json"))
+            let internalData = try input.dataIfPresent(at: claudeJSONPath)
+            let cData: Data?
+            if let internalData {
+                cData = internalData
+            } else if let storeSources {
+                cData = try storeSources["claude.settings"].map { try input.data(at: $0) }
+            } else if claudeJSONPath == defaultClaudeJSON {
+                cData = nil
+            } else {
+                cData = try input.dataIfPresent(at: defaultClaudeJSON)
+            }
+            if let cData,
+               let cObj = try? JSONSerialization.jsonObject(with: cData) as? [String: Any],
+               let tier = cObj["claudeMaxTier"] as? String, tier != "not_max" {
                 statusLabel = safePlan(tier, provider: "claude")
             }
-            if usedCounts["30d"] == 0, let projDict = cObj["projects"] as? [String: Any] {
-                var totEff = 0
-                var totCost: Double = 0.0
-                for (_, pv) in projDict {
-                    try input.check()
-                    guard let pObj = pv as? [String: Any] else { continue }
-                    let inp = try UsageNumber.count(pObj["lastTotalInputTokens"])
-                    let out = try UsageNumber.count(pObj["lastTotalOutputTokens"])
-                    let cw = try UsageNumber.count(pObj["lastTotalCacheCreationInputTokens"])
-                    let cr = try UsageNumber.count(pObj["lastTotalCacheReadInputTokens"])
-                    totEff = try UsageNumber.sum([totEff, inp, out, cw, cr / 10])
-                    totCost = try UsageNumber.add(totCost, UsageNumber.nonnegative(pObj["lastCost"]))
-                }
-                if totEff > 0 {
-                    usedCounts["30d"] = totEff
-                    usedCounts["7d"] = totEff
-                }
-                if totCost > 0 {
-                    cost30d = max(cost30d, totCost)
-                }
-            }
+        } catch {
+            guard let report, !(error is CancellationError), !input.isExhausted else { throw error }
+            report.skipped += 1
         }
 
         let usedJSON = ProviderPeriodUsageJSON(
@@ -1056,14 +1221,9 @@ enum LocalUsageCollector {
     }
 
     // MARK: - 4. GrokBot
-    private static func collectGrokBot(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, explicitOnly: Bool = false) throws -> CustomProviderUsageJSON? {
-        let appSupport: URL
-        if let cp = customPath, !cp.isEmpty {
-            appSupport = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
-        } else {
-            appSupport = home
-                .appendingPathComponent("Library/Application Support/Grok Bot/sand-client-persistence")
-        }
+    private static func collectGrokBot(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, explicitOnly: Bool = false, report: ScanReport? = nil) throws -> CustomProviderUsageJSON? {
+        let appSupport = rootURL(customPath, default: home
+            .appendingPathComponent("Library/Application Support/Grok Bot/sand-client-persistence"))
         let dotGrok = home.appendingPathComponent(".grokbot")
 
         let hasAppSupport = try fileInfoIfPresent(at: appSupport) != nil
@@ -1080,51 +1240,55 @@ enum LocalUsageCollector {
         var resetAtDict: [String: Int] = [:]
         var costUSD: Double = 0.0
         var planLabel = "Grok Bot"
+        var hasTranscript = false
 
         if hasAppSupport {
-            for fp in try input.files(at: appSupport) where fp.pathExtension == "blob" {
+            for fp in try listFiles(appSupport, input, report) where fp.pathExtension == "blob" {
                 let fn = fp.lastPathComponent
                 let b32 = fn.replacingOccurrences(of: ".blob", with: "").uppercased()
                 let decKey = decodeBase32(b32)
                 guard decKey.contains("weekly-usage.cache") || decKey.contains("transcript.replicas.") else { continue }
-                let data = try input.data(at: fp)
-                guard
-                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let val = root["value"] as? [String: Any] else { continue }
+                try isolated(input, report) {
+                    let data = try input.data(at: fp)
+                    guard
+                          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let val = root["value"] as? [String: Any] else { return }
 
-                // Base32 key decode to detect cache type
+                    // Base32 key decode to detect cache type
 
-                if decKey.contains("weekly-usage.cache") {
-                    if let reading = val["reading"] as? [String: Any],
-                       let usage = reading["usage"] as? [String: Any] {
-                        if let rawPercent = usage["percentUsed"] {
-                            let pct = try UsageNumber.nonnegative(rawPercent)
-                            serverPctDict["7d"] = round(pct * 100) / 100.0
+                    if decKey.contains("weekly-usage.cache") {
+                        if let reading = val["reading"] as? [String: Any],
+                           let usage = reading["usage"] as? [String: Any] {
+                            if let rawPercent = usage["percentUsed"] {
+                                let pct = try UsageNumber.nonnegative(rawPercent)
+                                serverPctDict["7d"] = round(pct * 100) / 100.0
+                            }
+                            if let rawReset = usage["nextResetMs"] {
+                                resetAtDict["7d"] = try UsageNumber.count(rawReset) / 1000
+                            }
+                            if let onDemand = usage["onDemand"] as? [String: Any],
+                               let rawCents = onDemand["usedCents"] {
+                                let cents = try UsageNumber.nonnegative(rawCents)
+                                costUSD = max(costUSD, round((cents / 100.0) * 100) / 100.0)
+                            }
+                            if let lbl = usage["grokPlanLabel"] as? String, !lbl.isEmpty {
+                                planLabel = safePlan(lbl, provider: "grokbot")
+                            }
                         }
-                        if let rawReset = usage["nextResetMs"] {
-                            resetAtDict["7d"] = try UsageNumber.count(rawReset) / 1000
-                        }
-                        if let onDemand = usage["onDemand"] as? [String: Any],
-                           let rawCents = onDemand["usedCents"] {
-                            let cents = try UsageNumber.nonnegative(rawCents)
-                            costUSD = max(costUSD, round((cents / 100.0) * 100) / 100.0)
-                        }
-                        if let lbl = usage["grokPlanLabel"] as? String, !lbl.isEmpty {
-                            planLabel = safePlan(lbl, provider: "grokbot")
-                        }
-                    }
-                } else if decKey.contains("transcript.replicas.") {
-                    if let entries = val["entries"] as? [[String: Any]] {
-                        for entry in entries {
-                            try input.check()
-                            guard let rawTimestamp = entry["timestampMs"] else { continue }
-                            let tsMs = try UsageNumber.nonnegative(rawTimestamp)
-                            let dt = Date(timeIntervalSince1970: tsMs / 1000.0)
-                            let content = (entry["content"] as? String) ?? (entry["message"] as? String) ?? ""
-                            let est = max(1, content.count / 3)
-                            for (k, cutoffDate) in cutoffs {
-                                if dt >= cutoffDate {
-                                    usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], est)
+                    } else if decKey.contains("transcript.replicas.") {
+                        if let entries = val["entries"] as? [[String: Any]] {
+                            hasTranscript = true
+                            for entry in entries {
+                                try input.check()
+                                guard let rawTimestamp = entry["timestampMs"] else { continue }
+                                let tsMs = try UsageNumber.nonnegative(rawTimestamp)
+                                let dt = Date(timeIntervalSince1970: tsMs / 1000.0)
+                                let content = (entry["content"] as? String) ?? (entry["message"] as? String) ?? ""
+                                let est = content.isEmpty ? 0 : max(1, content.count / 3)
+                                for (k, cutoffDate) in cutoffs {
+                                    if dt >= cutoffDate {
+                                        usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], est)
+                                    }
                                 }
                             }
                         }
@@ -1133,12 +1297,8 @@ enum LocalUsageCollector {
             }
         }
 
-        if let pct = serverPctDict["7d"], usedCounts["7d"] == 0 {
-            usedCounts["7d"] = try UsageNumber.roundedCount(10_000_000.0 * (pct / 100.0), rule: .towardZero)
-            usedCounts["30d"] = max(usedCounts["30d"] ?? 0, usedCounts["7d"] ?? 0)
-        }
-
-        let usedJSON = ProviderPeriodUsageJSON(
+        // A percentage alone is not a token count.
+        let usedJSON = !hasTranscript ? nil : ProviderPeriodUsageJSON(
             twoHours: usedCounts["2h"],
             fiveHours: usedCounts["5h"],
             daily: usedCounts["1d"],
@@ -1173,7 +1333,7 @@ enum LocalUsageCollector {
     private static func collectWindsurf(customPath: String? = nil, home: URL, input: BoundedInput) throws -> CustomProviderUsageJSON? {
         let dbPath: URL
         if let cp = customPath, !cp.isEmpty {
-            let u = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
+            let u = resolvedRoot(URL(fileURLWithPath: (cp as NSString).expandingTildeInPath))
             var uInfo = stat()
             if Darwin.lstat(u.path, &uInfo) != 0 {
                 if errno == ENOENT || errno == ENOTDIR { return nil }
@@ -1188,8 +1348,8 @@ enum LocalUsageCollector {
                 throw BoundedInput.Failure.file
             }
         } else {
-            dbPath = home
-                .appendingPathComponent("Library/Application Support/Windsurf/User/globalStorage/state.vscdb")
+            dbPath = resolvedRoot(home.appendingPathComponent("Library/Application Support/Windsurf/User/globalStorage"))
+                .appendingPathComponent("state.vscdb")
         }
 
         var dbInfo = stat()
@@ -1206,7 +1366,8 @@ enum LocalUsageCollector {
         let planName = safePlan(info["planName"] as? String, provider: "windsurf")
         let usage = (info["usage"] as? [String: Any]) ?? [:]
         let usedMsgs = try UsageNumber.count(usage["usedMessages"])
-        let totalMsgs = try UsageNumber.count(usage["messages"], default: 50000)
+        // Without a reported allowance there is no percentage to show.
+        let totalMsgs = try UsageNumber.count(usage["messages"])
 
         let pct30d = totalMsgs > 0 ? round((Double(usedMsgs) / Double(totalMsgs)) * 10000.0) / 100.0 : 0.0
 
@@ -1231,13 +1392,33 @@ enum LocalUsageCollector {
     }
 
     // MARK: - 6. GitHub Copilot
-    private static func collectCopilot(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput) throws -> CustomProviderUsageJSON? {
-        let copilotBase: URL
-        if let cp = customPath, !cp.isEmpty {
-            copilotBase = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
-        } else {
-            copilotBase = home.appendingPathComponent(".copilot/session-state")
+    private struct CopilotRecord {
+        var date: Date?
+        var isMessage: Bool
+        /// Running total for the whole session, not for this checkpoint.
+        var cumulativeCost: Double?
+    }
+
+    private static func parseCopilotLine(_ line: String) throws -> CopilotRecord? {
+        guard let lineData = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+              let evType = obj["type"] as? String else { return nil }
+        let date = parseISODate(obj["timestamp"] as? String ?? "")
+        switch evType {
+        case "user.message": return CopilotRecord(date: date, isMessage: true)
+        case "session.start": return CopilotRecord(date: date, isMessage: false)
+        case "session.usage_checkpoint":
+            guard let data = obj["data"] as? [String: Any],
+                  let snap = data["accountingSnapshot"] as? [String: Any],
+                  let rawCost = snap["totalPremiumRequestCost"] else { return nil }
+            return CopilotRecord(date: date, isMessage: false, cumulativeCost: try UsageNumber.nonnegative(rawCost))
+        default: return nil
         }
+    }
+
+    private static func collectCopilot(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput,
+                                       report: ScanReport? = nil, cache: UsageFileCache? = nil) throws -> CustomProviderUsageJSON? {
+        let copilotBase = rootURL(customPath, default: home.appendingPathComponent(".copilot/session-state"))
         var copilotInfo = stat()
         if Darwin.lstat(copilotBase.path, &copilotInfo) != 0 {
             if errno == ENOENT || errno == ENOTDIR { return nil }
@@ -1247,46 +1428,39 @@ enum LocalUsageCollector {
         var usedCounts = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
         let cutoff30d = cutoffs["30d"] ?? now.addingTimeInterval(-30 * 86400)
 
-        for fileURL in try input.files(at: copilotBase) {
-            guard fileURL.lastPathComponent == "events.jsonl" else { continue }
-            guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
-                  let mdate = attrs.contentModificationDate,
-                  mdate >= cutoff30d else { continue }
-
-            var sessionReqByPeriod = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
-            var snapCost: Double = 0.0
-            var snapDate: Date?
-
-            try input.lines(at: fileURL) { line in
-                guard let lineData = line.data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                      let evType = obj["type"] as? String else { return }
-
-                let tsStr = obj["timestamp"] as? String ?? ""
-                let dt = parseISODate(tsStr)
-
-                if evType == "user.message", let dt {
-                    for (k, cutoffDate) in cutoffs {
-                        if dt >= cutoffDate {
-                            sessionReqByPeriod[k] = try UsageNumber.add(sessionReqByPeriod[k, default: 0], 1)
+        for fileURL in try listFiles(copilotBase, input, report) {
+            guard fileURL.lastPathComponent == "events.jsonl", modified(fileURL, since: cutoff30d) else { continue }
+            try isolated(input, report) {
+                let records = try lineRecords(fileURL, kind: "copilot", markers: [], input: input,
+                                              report: report, cache: cache, parse: parseCopilotLine)
+                let started = records.compactMap(\.date).min()
+                var next = usedCounts
+                for (k, cutoffDate) in cutoffs {
+                    var messages = 0
+                    var before: Double?
+                    var first: Double?
+                    var latest: Double?
+                    for record in records {
+                        guard let date = record.date else { continue }
+                        if record.isMessage, date >= cutoffDate { messages += 1 }
+                        guard let cost = record.cumulativeCost else { continue }
+                        if date < cutoffDate {
+                            before = max(before ?? 0, cost)
+                        } else {
+                            first = min(first ?? cost, cost)
+                            latest = max(latest ?? 0, cost)
                         }
                     }
-                } else if evType == "session.usage_checkpoint" {
-                    if let data = obj["data"] as? [String: Any],
-                       let snap = data["accountingSnapshot"] as? [String: Any],
-                       let rawCost = snap["totalPremiumRequestCost"] {
-                        snapCost = max(snapCost, try UsageNumber.nonnegative(rawCost))
-                        if let dt { snapDate = dt }
+                    var spent = 0
+                    if let latest {
+                        // Without an earlier checkpoint, a session older than the
+                        // period only proves what was added after its first one.
+                        let baseline = before ?? ((started ?? cutoffDate) >= cutoffDate ? 0 : first ?? latest)
+                        spent = try UsageNumber.roundedCount(max(0, latest - baseline))
                     }
+                    next[k] = try UsageNumber.add(next[k, default: 0], max(spent, messages))
                 }
-            }
-
-            for (k, cutoffDate) in cutoffs {
-                if snapCost > 0, let sd = snapDate, sd >= cutoffDate {
-                    usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], max(try UsageNumber.roundedCount(snapCost), sessionReqByPeriod[k] ?? 0))
-                } else {
-                    usedCounts[k] = try UsageNumber.add(usedCounts[k, default: 0], sessionReqByPeriod[k] ?? 0)
-                }
+                usedCounts = next
             }
         }
 
@@ -1308,14 +1482,8 @@ enum LocalUsageCollector {
     }
 
     // MARK: - 7. Cursor
-    private static func collectCursor(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, explicitOnly: Bool = false) throws -> CustomProviderUsageJSON? {
-        let cursorAppSupport: URL
-        if let cp = customPath, !cp.isEmpty {
-            cursorAppSupport = URL(fileURLWithPath: (cp as NSString).expandingTildeInPath)
-        } else {
-            cursorAppSupport = home
-                .appendingPathComponent("Library/Application Support/Cursor")
-        }
+    private static func collectCursor(now: Date, cutoffs: [String: Date], customPath: String? = nil, home: URL, input: BoundedInput, explicitOnly: Bool = false, report: ScanReport? = nil) throws -> CustomProviderUsageJSON? {
+        let cursorAppSupport = rootURL(customPath, default: home.appendingPathComponent("Library/Application Support/Cursor"))
         let dotCursor = home.appendingPathComponent(".cursor")
 
         let appSupportInfo = try fileInfoIfPresent(at: cursorAppSupport)
@@ -1348,7 +1516,7 @@ enum LocalUsageCollector {
                 pinsDir = hasControl ? controlDir : (userChoseFolder ? cursorAppSupport : nil)
             }
 
-            for fileURL in try pinsDir.map({ try input.files(at: $0, includeHidden: true) }) ?? [] {
+            for fileURL in try pinsDir.map({ try listFiles($0, input, report, includeHidden: true) }) ?? [] {
                 guard fileURL.pathExtension == "json" else { continue }
                 guard let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
                       let mdate = attrs.contentModificationDate else { continue }

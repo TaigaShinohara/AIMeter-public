@@ -49,6 +49,41 @@ final class LaunchAtLoginManager: ObservableObject {
     }
 }
 
+// MARK: - External settings observation
+/// KVO also reports writes made by another process (the CLI).
+private final class DefaultsKeyObservation: NSObject {
+    private let defaults: UserDefaults
+    private let key: String
+    private let handler: () -> Void
+
+    init(defaults: UserDefaults, key: String, handler: @escaping () -> Void) {
+        self.defaults = defaults
+        self.key = key
+        self.handler = handler
+        super.init()
+        defaults.addObserver(self, forKeyPath: key, options: [], context: nil)
+    }
+
+    deinit { defaults.removeObserver(self, forKeyPath: key) }
+
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?,
+                               change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        handler()
+    }
+}
+
+/// Values from the last complete API read. They stay in place across local
+/// collections so the display does not jump between the two sources.
+private struct APIUsageResult {
+    var monthly: Int
+    var weekly: Int
+    var daily: Int
+    var fiveHours: Int
+    var twoHours: Int
+    var costUSD: Double?
+    var fetchedAt: Date
+}
+
 // MARK: - Usage Monitor
 @MainActor
 final class UsageMonitor: ObservableObject {
@@ -58,7 +93,7 @@ final class UsageMonitor: ObservableObject {
     @AppStorage("didMigrateHonestCostsV3") var didMigrateHonestCostsV3: Bool = false
     @AppStorage("hasCompletedSetupWizard") var hasCompletedSetupWizard: Bool = true
     @AppStorage("autoShowWidgetOnLaunch") var autoShowWidgetOnLaunch: Bool = true
-    @Published var hasAutoOpenedWidgetOnLaunch: Bool = false
+    var hasAppliedLaunchWindowPreference = false
     @AppStorage("customProviderPathsJSON") var customProviderPathsJSON: String = "{}"
     // Read a legacy plaintext preference only at an enabled, explicit restore
     // boundary; constructing the monitor must not eagerly materialize it.
@@ -134,7 +169,10 @@ final class UsageMonitor: ObservableObject {
             objectWillChange.send()
             credentialDefaults.set(newValue, forKey: "showGeminiSection")
             invalidateLocalCollection()
-            if !newValue { stopGeminiIntegration() }
+            if !newValue {
+                stopGeminiIntegration()
+                discardGeminiAPIResult()
+            }
         }
     }
     @AppStorage("showOpenAIInMenuBar") var showOpenAIInMenuBar: Bool = true
@@ -154,7 +192,12 @@ final class UsageMonitor: ObservableObject {
 
     // Gemini Token Limits per Period
     @AppStorage("gcpProjectId") var gcpProjectId: String = "" {
-        didSet { if oldValue != gcpProjectId { stopGeminiIntegration() } }
+        didSet {
+            if oldValue != gcpProjectId {
+                stopGeminiIntegration()
+                discardGeminiAPIResult()
+            }
+        }
     }
     @AppStorage("geminiTokenLimit2h") var geminiTokenLimit2h: Int = 750_000
     @AppStorage("geminiTokenLimit5h") var geminiTokenLimit5h: Int = 1_500_000
@@ -200,6 +243,13 @@ final class UsageMonitor: ObservableObject {
     @Published var openaiResetAt: ProviderPeriodUsageJSON? = nil
     @Published var openaiCostUSD: Double = 0.0
     @Published var openaiStatus: String = "実ログ"
+    @Published private(set) var openaiAPIError: String?
+    @Published private(set) var geminiAPIError: String?
+    private var openAIAPIResult: APIUsageResult?
+    private var geminiAPIResult: APIUsageResult?
+    private var lastSyncedSubscriptionsRaw: String?
+    private var subscriptionsObservation: DefaultsKeyObservation?
+    private var widgetReloadGate = WidgetReloadGate()
 
     // Gemini Used Tokens per Period
     @Published var geminiUsed2h: Int = 0
@@ -225,6 +275,7 @@ final class UsageMonitor: ObservableObject {
     private var widgetUpdatedAt: Date?
     @Published var widgetSharingError: String?
     @Published private(set) var temporaryDataCleanupError: String?
+    @Published private(set) var incompleteProviderIds: [String] = []
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private let apiClient: BoundedAPIClient
@@ -354,6 +405,15 @@ final class UsageMonitor: ObservableObject {
                 Task { @MainActor [weak self] in self?.integrationSettingChanged(key, enabled: enabled) }
             }
         }
+        self.subscriptionsObservation = DefaultsKeyObservation(
+            defaults: defaults, key: "customSubscriptionsJSON"
+        ) { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.reloadCustomSubscriptionsIfChanged() }
+            } else {
+                Task { @MainActor [weak self] in self?.reloadCustomSubscriptionsIfChanged() }
+            }
+        }
         guard startMonitoring, !self.requiresCollectionIntroduction else { return }
         startAutomaticMonitoring()
     }
@@ -426,7 +486,9 @@ final class UsageMonitor: ObservableObject {
     private func loadCustomSubscriptions() {
         isLoadingSubscriptions = true
         defer { isLoadingSubscriptions = false }
-        guard let data = customSubscriptionsJSON.data(using: .utf8),
+        let raw = credentialDefaults.string(forKey: "customSubscriptionsJSON")
+        lastSyncedSubscriptionsRaw = raw
+        guard let data = raw?.data(using: .utf8),
               let decoded = CustomSubscriptionConfig.decodeLossyList(from: data) else {
             customSubscriptions = []
             return
@@ -434,12 +496,24 @@ final class UsageMonitor: ObservableObject {
         customSubscriptions = decoded
     }
 
+    /// Picks up edits made outside this process, such as `AIMeter update service`.
+    func reloadCustomSubscriptionsIfChanged() {
+        guard credentialDefaults.string(forKey: "customSubscriptionsJSON") != lastSyncedSubscriptionsRaw else { return }
+        loadCustomSubscriptions()
+    }
+
     private func saveCustomSubscriptions() {
         guard !isLoadingSubscriptions else { return }
-        if let data = try? JSONEncoder().encode(customSubscriptions),
-           let str = String(data: data, encoding: .utf8) {
-            customSubscriptionsJSON = str
+        let raw = credentialDefaults.string(forKey: "customSubscriptionsJSON")
+        let existing = raw?.data(using: .utf8).flatMap(CustomSubscriptionConfig.decodeLossyList)
+        // Nothing changed: leave the stored document exactly as it is.
+        if existing == customSubscriptions { return }
+        if let raw, existing == nil, !raw.isEmpty {
+            credentialDefaults.set(raw, forKey: "customSubscriptionsJSON_backup")
         }
+        guard let document = CustomSubscriptionConfig.encodeList(customSubscriptions, preserving: raw) else { return }
+        lastSyncedSubscriptionsRaw = document
+        customSubscriptionsJSON = document
     }
 
     func addSubscription(_ preset: CustomSubscriptionConfig) {
@@ -452,18 +526,27 @@ final class UsageMonitor: ObservableObject {
         customSubscriptions.append(newSub)
     }
 
-    func autoAddDetectedSubscriptions() {
+    /// Adds only services actually found on this Mac and returns their names.
+    @discardableResult
+    func autoAddDetectedSubscriptions(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
+        #if AIMETER_APP_STORE
         let candidateIds = detectedProviderIds.isEmpty
             ? ["grokbot", "claude", "windsurf", "copilot", "cursor"]
             : detectedProviderIds
+        #else
+        let candidateIds = LocalUsageCollector.detectInstalledProviders(home: home, enabledProviderIDs: nil)
+        #endif
+        var added: [String] = []
         for pid in candidateIds where pid != "trae" {
             if !customSubscriptions.contains(where: { $0.id == pid || $0.id.hasPrefix("\(pid)_") }),
                let preset = CustomSubscriptionConfig.preset(forId: pid) {
                 var newSub = preset
                 newSub.sanitize()
                 customSubscriptions.append(newSub)
+                added.append(newSub.name)
             }
         }
+        return added
     }
 
     func removeSubscription(id: String) {
@@ -491,7 +574,6 @@ final class UsageMonitor: ObservableObject {
         } else {
             geminiEnabledPeriodsCSV = ordered.isEmpty ? "30d" : ordered
         }
-        isDetailedView = true
     }
 
     func sanitizeSettings() {
@@ -509,9 +591,11 @@ final class UsageMonitor: ObservableObject {
         if geminiTokenLimit < 1 { geminiTokenLimit = 1 }
         if geminiBudgetUSD < 0 { geminiBudgetUSD = 0 }
 
-        for idx in customSubscriptions.indices {
-            customSubscriptions[idx].sanitize()
+        var sanitized = customSubscriptions
+        for idx in sanitized.indices {
+            sanitized[idx].sanitize()
         }
+        if sanitized != customSubscriptions { customSubscriptions = sanitized }
     }
 
     var openaiMetrics: [PeriodUsageMetric] {
@@ -583,35 +667,40 @@ final class UsageMonitor: ObservableObject {
                 usedTokens: max(sub.manualUsed2h, u2h),
                 limitTokens: sub.limit2h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.twoHours,
-                resetTimestamp: live?.resetAtByPeriod?.twoHours
+                resetTimestamp: live?.resetAtByPeriod?.twoHours,
+                requiresOfficialQuota: !sub.hasUsageInput(for: .twoHours, live: live)
             ),
             PeriodUsageMetric(
                 period: .fiveHours,
                 usedTokens: max(sub.manualUsed5h, u5h),
                 limitTokens: sub.limit5h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.fiveHours,
-                resetTimestamp: live?.resetAtByPeriod?.fiveHours
+                resetTimestamp: live?.resetAtByPeriod?.fiveHours,
+                requiresOfficialQuota: !sub.hasUsageInput(for: .fiveHours, live: live)
             ),
             PeriodUsageMetric(
                 period: .daily,
                 usedTokens: max(sub.manualUsedDaily, u1d),
                 limitTokens: sub.limitDaily,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.daily,
-                resetTimestamp: live?.resetAtByPeriod?.daily
+                resetTimestamp: live?.resetAtByPeriod?.daily,
+                requiresOfficialQuota: !sub.hasUsageInput(for: .daily, live: live)
             ),
             PeriodUsageMetric(
                 period: .weekly,
                 usedTokens: max(sub.manualUsedWeekly, u7d),
                 limitTokens: sub.limitWeekly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.weekly,
-                resetTimestamp: live?.resetAtByPeriod?.weekly
+                resetTimestamp: live?.resetAtByPeriod?.weekly,
+                requiresOfficialQuota: !sub.hasUsageInput(for: .weekly, live: live)
             ),
             PeriodUsageMetric(
                 period: .monthly,
                 usedTokens: max(sub.manualUsedMonthly, u30d),
                 limitTokens: sub.limitMonthly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.monthly,
-                resetTimestamp: live?.resetAtByPeriod?.monthly
+                resetTimestamp: live?.resetAtByPeriod?.monthly,
+                requiresOfficialQuota: !sub.hasUsageInput(for: .monthly, live: live)
             )
         ]
         let filtered = all.filter { $0.period.map { sub.isPeriodEnabled($0) } ?? false }
@@ -704,8 +793,21 @@ final class UsageMonitor: ObservableObject {
         return list.sorted(by: { $0.remainingRatio < $1.remainingRatio })
     }
 
+    var apiFailed: Bool { openaiAPIError != nil || geminiAPIError != nil }
+
+    /// True when the shown values are not a current reading.
+    func needsUpdate(at date: Date = Date()) -> Bool {
+        guard hasUsageSnapshot else { return false }
+        if collectionError != nil || apiFailed { return true }
+        return widgetUpdatedAt.map { date.timeIntervalSince($0) >= AIMeterWidgetSnapshot.staleInterval } ?? true
+    }
+
     var menuBarTitle: String {
         guard !requiresCollectionIntroduction else { return "AIMeter 初期設定" }
+        return needsUpdate() ? "\(menuBarValues) 要更新" : menuBarValues
+    }
+
+    private var menuBarValues: String {
         let bottlenecks = activeBottlenecks
         var services: [(String, [PeriodUsageMetric])] = []
         if showOpenAISection && showOpenAIInMenuBar { services.append(("GPT", openaiMetrics)) }
@@ -732,10 +834,12 @@ final class UsageMonitor: ObservableObject {
             return fallback
         case .compact:
             let topTwo = bottlenecks.prefix(2)
-            return topTwo.isEmpty ? fallback : topTwo.map { "\($0.shortName) 残\($0.remainingSource.percentText($0.remainingPercent))" }.joined(separator: " · ")
+            let warning = (topTwo.first?.remainingPercent ?? 100) < 15 ? "⚠️ " : ""
+            return topTwo.isEmpty ? fallback : warning + topTwo.map { "\($0.shortName) 残\($0.remainingSource.percentText($0.remainingPercent))" }.joined(separator: " · ")
         case .iconOnly:
             if let first = bottlenecks.first {
-                return "残\(first.remainingSource.percentText(first.remainingPercent))"
+                let warning = first.remainingPercent < 15 ? "⚠️ " : ""
+                return "\(warning)残\(first.remainingSource.percentText(first.remainingPercent))"
             }
             return fallback
         case .all:
@@ -746,12 +850,16 @@ final class UsageMonitor: ObservableObject {
 
     func refresh() async {
         guard !requiresCollectionIntroduction, !isRefreshing else { return }
+        reloadCustomSubscriptionsIfChanged()
         isRefreshing = true
         collectionError = nil
         sanitizeSettings()
         defer {
             if collectionError == nil && !refreshAfterPolicyChange {
-                lastUpdated = Date()
+                // A failed API leaves its last values on screen; date them honestly.
+                let keptDates = [openaiAPIError == nil ? nil : openAIAPIResult?.fetchedAt,
+                                 geminiAPIError == nil ? nil : geminiAPIResult?.fetchedAt].compactMap { $0 }
+                lastUpdated = keptDates.min() ?? Date()
                 widgetUpdatedAt = lastUpdated
             }
             isRefreshing = false
@@ -799,7 +907,7 @@ final class UsageMonitor: ObservableObject {
         }
         return .make(services: services, totalCostUSD: totalCostUSD,
                      updatedAt: widgetUpdatedAt, hasData: hasUsageSnapshot,
-                     updateFailed: collectionError != nil, showUsageAmounts: amountOverride ?? showUsageAmounts)
+                     updateFailed: collectionError != nil || apiFailed, showUsageAmounts: amountOverride ?? showUsageAmounts)
     }
 
     func characterHighlight(at date: Date = Date()) -> UsageHighlight {
@@ -817,7 +925,7 @@ final class UsageMonitor: ObservableObject {
             services.append(.init(id: sub.id, name: sub.name, metrics: metrics(for: sub)))
         }
         return .resolve(services: services, hasData: hasUsageSnapshot, updatedAt: widgetUpdatedAt,
-                        isRefreshing: isRefreshing, updateFailed: collectionError != nil, now: date)
+                        isRefreshing: isRefreshing, updateFailed: collectionError != nil || apiFailed, now: date)
     }
 
     func observeWidgetSettings(to customURL: URL? = nil) {
@@ -834,14 +942,15 @@ final class UsageMonitor: ObservableObject {
         // synthetic destination, including refresh and policy-retry paths.
         guard !requiresCollectionIntroduction, automaticallyPublishSnapshots || customURL != nil else { return }
         do {
-            try SharedStore.saveWidgetSnapshot(widgetSnapshot(showUsageAmounts: requestedUsageAmounts), to: customURL)
+            let snapshot = widgetSnapshot(showUsageAmounts: requestedUsageAmounts)
+            try SharedStore.saveWidgetSnapshot(snapshot, to: customURL)
             if let requested = requestedUsageAmounts {
                 storedShowUsageAmounts = requested
                 requestedUsageAmounts = nil
             }
             widgetAmountChangePending = false
             widgetSharingError = nil
-            if customURL == nil { SharedStore.reloadWidgetTimelines() }
+            if customURL == nil && widgetReloadGate.shouldReload(snapshot) { SharedStore.reloadWidgetTimelines() }
         } catch {
             widgetSharingError = widgetAmountChangePending
                 ? "表示設定は未適用です。Widgetの保存情報を更新できませんでした。更新を再試行してください"
@@ -916,6 +1025,7 @@ final class UsageMonitor: ObservableObject {
                 return (id, safe)
             })
             detectedProviderIds = localData.detectedProviders ?? []
+            incompleteProviderIds = localData.incompleteProviders ?? []
 
             // Automatically seed and clean up detected local accounts on first V2/V3 run
             if !didAutoSeedLocalProvidersV2 || !didMigrateHonestCostsV3 {
@@ -959,6 +1069,7 @@ final class UsageMonitor: ObservableObject {
                 openaiStatus = "実ログ"
             }
             geminiStatus = "実ログ"
+            applyAPIResults()
         } else {
             hasUsageSnapshot = false
             widgetUpdatedAt = nil
@@ -986,6 +1097,36 @@ final class UsageMonitor: ObservableObject {
 
     }
 
+    private func applyAPIResults() {
+        if let result = openAIAPIResult {
+            openaiUsedTokens = result.monthly
+            openaiUsedWeekly = result.weekly
+            openaiUsedDaily = result.daily
+            openaiUsed5h = result.fiveHours
+            openaiUsed2h = result.twoHours
+            openaiCostUSD = result.costUSD ?? openaiCostUSD
+            openaiStatus = "API"
+        }
+        if let result = geminiAPIResult {
+            geminiUsedTokens = result.monthly
+            geminiUsedWeekly = result.weekly
+            geminiUsedDaily = result.daily
+            geminiUsed5h = result.fiveHours
+            geminiUsed2h = result.twoHours
+            geminiStatus = "GCP"
+        }
+    }
+
+    private func discardOpenAIAPIResult() {
+        openAIAPIResult = nil
+        openaiAPIError = nil
+    }
+
+    private func discardGeminiAPIResult() {
+        geminiAPIResult = nil
+        geminiAPIError = nil
+    }
+
     func loadOpenAICredentialIfEnabled() {
         guard !requiresCollectionIntroduction, openAIIntegrationEnabled, !openAICredential.isLoaded else { return }
         if openAICredential.load(legacyValue: legacyOpenaiAdminKey) { _ = removeLegacyCredentialPreference() }
@@ -1001,6 +1142,7 @@ final class UsageMonitor: ObservableObject {
     func saveOpenAICredential() -> Bool {
         guard openAIIntegrationEnabled else { return false }
         stopOpenAIRequests()
+        discardOpenAIAPIResult()
         guard openAICredential.save() else { return false }
         return removeLegacyCredentialPreference()
     }
@@ -1013,6 +1155,7 @@ final class UsageMonitor: ObservableObject {
 
     func deleteStoredOpenAICredential() {
         stopOpenAIRequests()
+        discardOpenAIAPIResult()
         finishCredentialMaintenance(openAICredential.deleteStored())
     }
 
@@ -1040,6 +1183,7 @@ final class UsageMonitor: ObservableObject {
 
     private func stopOpenAIIntegration() {
         stopOpenAIRequests()
+        discardOpenAIAPIResult()
         openAICredential.forget()
     }
 
@@ -1054,12 +1198,16 @@ final class UsageMonitor: ObservableObject {
         if key != "gcpProjectId" { invalidateLocalCollection() }
         if key == "showOpenAISection" {
             stopOpenAIRequests()
+            if enabled == false { discardOpenAIAPIResult() }
             // Use the authoritative typed value for the permission transition.
             // A delayed background notification must not erase a newer draft
             // after a subsequent enable transition.
             if enabled == false,
                !IntegrationSettingsObservation.isEnabled(in: credentialDefaults, key: key) { openAICredential.forget() }
-        } else { stopGeminiIntegration() }
+        } else {
+            stopGeminiIntegration()
+            discardGeminiAPIResult()
+        }
     }
 
     private func checkOpenAI(_ permit: IntegrationPermit) throws {
@@ -1091,7 +1239,7 @@ final class UsageMonitor: ObservableObject {
                 await withTaskCancellationHandler { await task.value }
                     onCancel: { permit.revoke(); task.cancel() }
                 if openAIPermit === permit { stopOpenAIRequests() }
-            }
+            } else { discardOpenAIAPIResult() }
         } else { stopOpenAIIntegration() }
         guard !Task.isCancelled else { return }
         #if AIMETER_APP_STORE
@@ -1112,8 +1260,11 @@ final class UsageMonitor: ObservableObject {
                 await withTaskCancellationHandler { await task.value }
                     onCancel: { permit.revoke(); task.cancel() }
                 if geminiPermit === permit { stopGeminiIntegration() }
-            }
-        } else { stopGeminiIntegration() }
+            } else { discardGeminiAPIResult() }
+        } else {
+            stopGeminiIntegration()
+            discardGeminiAPIResult()
+        }
         #endif
     }
 
@@ -1229,59 +1380,49 @@ final class UsageMonitor: ObservableObject {
         return SharedStore.loadLocalUsageData(from: url)
     }
 
+    /// Same rolling windows as the local logs, so the two sources compare.
+    private static func windowStart(_ seconds: TimeInterval, now: Date) -> Int {
+        Int(now.timeIntervalSince1970 - seconds)
+    }
+
     private func fetchOpenAIUsage(apiKey: String, budget: APIReadBudget, permit: IntegrationPermit) async {
         let now = Date()
-        let monthStart = UsageParser.startTimestamp(for: .monthly, now: now)
-        let weekStart = UsageParser.startTimestamp(for: .weekly, now: now)
-        let dayStart = UsageParser.startTimestamp(for: .daily, now: now)
-        let fiveHoursStart = UsageParser.startTimestamp(for: .fiveHours, now: now)
-        let twoHoursStart = UsageParser.startTimestamp(for: .twoHours, now: now)
-
-        let queryStart = min(monthStart, weekStart)
+        let monthStart = Self.windowStart(30 * 86_400, now: now)
+        let weekStart = Self.windowStart(7 * 86_400, now: now)
 
         do {
             try checkOpenAI(permit)
             let dailyBuckets = try await fetchPaginatedOpenAIBuckets(
-                apiKey: apiKey,
-                startTime: queryStart,
-                bucketWidth: "1d",
-                limit: 31,
-                budget: budget,
-                permit: permit
-            )
-
+                apiKey: apiKey, startTime: monthStart, bucketWidth: "1d", limit: 31,
+                budget: budget, permit: permit)
+            let hourlyBuckets = try await fetchPaginatedOpenAIBuckets(
+                apiKey: apiKey, startTime: weekStart, bucketWidth: "1h", limit: 168,
+                budget: budget, permit: permit)
+            let cost = try await fetchPaginatedOpenAICosts(
+                apiKey: apiKey, startTime: monthStart, budget: budget, permit: permit)
             try checkOpenAI(permit)
-            let monthTotal = try UsageParser.totalTokens(in: dailyBuckets, since: monthStart)
-            let weekTotal = try UsageParser.totalTokens(in: dailyBuckets, since: weekStart)
-            let dayTotal = try UsageParser.totalTokens(in: dailyBuckets, since: dayStart)
-            self.openaiUsedTokens = monthTotal
-            self.openaiUsedWeekly = weekTotal
-            self.openaiUsedDaily = dayTotal
-
-            if let hourlyBuckets = try? await fetchPaginatedOpenAIBuckets(
-                apiKey: apiKey,
-                startTime: fiveHoursStart,
-                bucketWidth: "1h",
-                limit: 6,
-                budget: budget,
-                permit: permit
-            ) {
-                try checkOpenAI(permit)
-                let fiveHourTotal = try UsageParser.totalTokens(in: hourlyBuckets)
-                let twoHourTotal = try UsageParser.totalTokens(in: hourlyBuckets, since: twoHoursStart)
-                self.openaiUsed5h = fiveHourTotal
-                self.openaiUsed2h = twoHourTotal
+            // Count the hourly bucket that overlaps the start of each window.
+            func recent(_ seconds: TimeInterval) throws -> Int {
+                try UsageParser.totalTokens(in: hourlyBuckets, since: Self.windowStart(seconds + 3_599, now: now))
             }
-
-            if let totalCost = try? await fetchPaginatedOpenAICosts(apiKey: apiKey, startTime: monthStart, budget: budget, permit: permit) {
-                try checkOpenAI(permit)
-                self.openaiCostUSD = totalCost
-            }
-            try checkOpenAI(permit)
+            let result = APIUsageResult(
+                monthly: try UsageParser.totalTokens(in: dailyBuckets),
+                weekly: try UsageParser.totalTokens(in: hourlyBuckets),
+                daily: try recent(86_400),
+                fiveHours: try recent(5 * 3_600),
+                twoHours: try recent(2 * 3_600),
+                costUSD: cost,
+                fetchedAt: Date())
+            // Everything arrived: publish it in one step.
+            openAIAPIResult = result
+            openaiAPIError = nil
+            applyAPIResults()
             recordUsageUpdate()
-            openaiStatus = "API"
         } catch {
-            // Keep local log status
+            guard !(error is CancellationError), (try? checkOpenAI(permit)) != nil else { return }
+            openaiAPIError = openAIAPIResult == nil
+                ? "OpenAI APIを取得できず、このMacのログの値を表示しています"
+                : "OpenAI APIを取得できず、前回の取得値を表示しています"
         }
     }
 
@@ -1369,77 +1510,71 @@ final class UsageMonitor: ObservableObject {
     }
 
     private func fetchGeminiUsage(projectId: String, budget: APIReadBudget, permit: IntegrationPermit) async {
-        guard (try? checkGemini(permit)) != nil,
-              let token = await configuredGcloudToken(budget: budget, permit: permit) else {
+        guard (try? checkGemini(permit)) != nil else { return }
+        guard let token = await configuredGcloudToken(budget: budget, permit: permit) else {
+            if (try? checkGemini(permit)) != nil { recordGeminiAPIFailure() }
             return
         }
-
         guard (try? checkGemini(permit)) != nil else { return }
         let now = Date()
         let isoFormatter = ISO8601DateFormatter()
         let endStr = isoFormatter.string(from: now)
-        let monthStartStr = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(UsageParser.startTimestamp(for: .monthly, now: now))))
+        func start(_ seconds: TimeInterval) -> String {
+            isoFormatter.string(from: now.addingTimeInterval(-seconds))
+        }
 
         let tokenFilter = #"metric.type="aiplatform.googleapis.com/publisher/online_serving/token_count""#
         let requestCountFilter = #"metric.type="serviceruntime.googleapis.com/api/request_count" AND (resource.labels.service="generativelanguage.googleapis.com" OR resource.labels.service="aiplatform.googleapis.com")"#
 
+        func tokens(_ seconds: TimeInterval) async throws -> Int {
+            try await queryCloudMonitoring(projectId: projectId, token: token, filter: tokenFilter,
+                                           startStr: start(seconds), endStr: endStr, budget: budget, permit: permit)
+        }
+        func requests() async throws -> Int {
+            try await queryCloudMonitoring(projectId: projectId, token: token, filter: requestCountFilter,
+                                           startStr: start(30 * 86_400), endStr: endStr, budget: budget, permit: permit)
+        }
+
         do {
-            if let monthTokens = try? await queryCloudMonitoring(
-                projectId: projectId,
-                token: token,
-                filter: tokenFilter,
-                startStr: monthStartStr,
-                endStr: endStr,
-                budget: budget,
-                permit: permit
-            ), monthTokens > 0 {
+            let monthly: Int
+            do {
+                monthly = try await tokens(30 * 86_400)
+            } catch {
+                _ = try? await requests()
+                throw error
+            }
+            if monthly > 0 {
+                let weekly = try await tokens(7 * 86_400)
+                let daily = try await tokens(86_400)
+                let fiveHours = try await tokens(5 * 3_600)
+                let twoHours = try await tokens(2 * 3_600)
                 try checkGemini(permit)
-                self.geminiUsedTokens = monthTokens
-
-                let weekStartStr = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(UsageParser.startTimestamp(for: .weekly, now: now))))
-                let dayStartStr = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(UsageParser.startTimestamp(for: .daily, now: now))))
-                let fiveHStartStr = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(UsageParser.startTimestamp(for: .fiveHours, now: now))))
-                let twoHStartStr = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(UsageParser.startTimestamp(for: .twoHours, now: now))))
-
-                if let w = try? await queryCloudMonitoring(projectId: projectId, token: token, filter: tokenFilter, startStr: weekStartStr, endStr: endStr, budget: budget, permit: permit) {
-                    try checkGemini(permit)
-                    self.geminiUsedWeekly = w
-                }
-                if let d = try? await queryCloudMonitoring(projectId: projectId, token: token, filter: tokenFilter, startStr: dayStartStr, endStr: endStr, budget: budget, permit: permit) {
-                    try checkGemini(permit)
-                    self.geminiUsedDaily = d
-                }
-                if let h = try? await queryCloudMonitoring(projectId: projectId, token: token, filter: tokenFilter, startStr: fiveHStartStr, endStr: endStr, budget: budget, permit: permit) {
-                    try checkGemini(permit)
-                    self.geminiUsed5h = h
-                }
-                if let h2 = try? await queryCloudMonitoring(projectId: projectId, token: token, filter: tokenFilter, startStr: twoHStartStr, endStr: endStr, budget: budget, permit: permit) {
-                    try checkGemini(permit)
-                    self.geminiUsed2h = h2
-                }
-
-                try checkGemini(permit)
+                geminiAPIResult = APIUsageResult(monthly: monthly, weekly: weekly, daily: daily,
+                                                 fiveHours: fiveHours, twoHours: twoHours,
+                                                 costUSD: nil, fetchedAt: Date())
+                geminiAPIError = nil
+                applyAPIResults()
                 recordUsageUpdate()
-                geminiStatus = "GCP"
                 return
             }
 
-            let reqCount = try await queryCloudMonitoring(
-                projectId: projectId,
-                token: token,
-                filter: requestCountFilter,
-                startStr: monthStartStr,
-                endStr: endStr,
-                budget: budget,
-                permit: permit
-            )
+            let reqCount = try await requests()
             try checkGemini(permit)
+            discardGeminiAPIResult()
             if reqCount > 0 {
-                geminiStatus = "GCP (\(reqCount) reqs)"
+                // The token values on screen are still the local ones.
+                geminiStatus = "実ログ（GCP \(reqCount) reqs）"
             }
         } catch {
-            // Keep local log status
+            guard !(error is CancellationError), (try? checkGemini(permit)) != nil else { return }
+            recordGeminiAPIFailure()
         }
+    }
+
+    private func recordGeminiAPIFailure() {
+        geminiAPIError = geminiAPIResult == nil
+            ? "GCPから取得できず、このMacのログの値を表示しています"
+            : "GCPから取得できず、前回の取得値を表示しています"
     }
 
     private func queryCloudMonitoring(
@@ -1548,6 +1683,13 @@ func gaugeWarningSymbol(for remainingRatio: Double) -> String? {
     }
 }
 
+/// The word shown beside the warning symbol, so color is never the only cue.
+func gaugeWarningWord(for remainingRatio: Double) -> String? {
+    if remainingRatio < 0.15 { return "残りわずか" }
+    if remainingRatio < 0.35 { return "注意" }
+    return nil
+}
+
 // MARK: - Single Period Limit Row View (macOS Tahoe Liquid Glass Design)
 struct PeriodLimitRowView: View {
     let metric: PeriodUsageMetric
@@ -1565,8 +1707,9 @@ struct PeriodLimitRowView: View {
                 : status
         }
         let prefix = metric.remainingSource == .configuredLimit ? "設定上限からの目安、" : ""
-        let percentage = "\(prefix)残り \(metric.remainingPercent)パーセント"
-        guard showUsageAmounts && !metric.isQuotaOnly else { return percentage }
+        let stage = gaugeWarningWord(for: metric.remainingRatio).map { "、\($0)" } ?? ""
+        let percentage = "\(prefix)残り \(metric.remainingPercent)パーセント\(stage)"
+        guard showUsageAmounts && metric.hasTokenAllowance else { return percentage }
         return "\(percentage)、残量の目安 \(formatCompactUsage(metric.remainingTokens, unit: unit)) \(unit)"
     }
 
@@ -1588,13 +1731,23 @@ struct PeriodLimitRowView: View {
             if metric.isRemainingAvailable {
                 RemainingQuotaGauge(ratio: ratio)
 
+                if let symbol = gaugeWarningSymbol(for: ratio), let word = gaugeWarningWord(for: ratio) {
+                    HStack(spacing: 2) {
+                        Image(systemName: symbol)
+                            .foregroundStyle(percentageTextColor(for: ratio))
+                        Text(word)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .fixedSize()
+                }
+
                 // Optional amount; percentages remain the default presentation.
-                if showUsageAmounts && !metric.isQuotaOnly {
+                if showUsageAmounts && metric.hasTokenAllowance {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text("約 \(usageText)")
                         Text(unit == "tokens" ? "トークン" : unit)
                             .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -1758,6 +1911,10 @@ struct ProviderUsageSection: View {
 
             if metrics.allSatisfy(\.isQuotaOnly) {
                 Text("Antigravityが返す利用枠の残り割合です。トークン数や設定上限からの推計ではありません。取得できない枠は未取得とし、リセット予定を過ぎた値は再取得まで表示しません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if serviceID != "openai" && serviceID != "gemini" && metrics.contains(where: \.requiresOfficialQuota) {
+                Text("実測値も手入力した使用量もない期間は未取得です。残り100%とはみなしません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if metrics.contains(where: \.requiresOfficialQuota) {
@@ -2065,6 +2222,14 @@ struct AIMeterCardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                ForEach([monitor.showOpenAISection ? monitor.openaiAPIError : nil,
+                         monitor.showGeminiSection ? monitor.geminiAPIError : nil].compactMap { $0 }, id: \.self) { error in
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if let error = monitor.widgetSharingError {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption)
@@ -2075,13 +2240,13 @@ struct AIMeterCardView: View {
                 HStack {
                     Group {
                         if let date = monitor.lastUpdated {
-                            Text("\(Self.timeFormatter.string(from: date)) 更新")
+                            Text("\(Self.timeFormatter.string(from: date))時点\(monitor.needsUpdate() ? " ・ 要更新" : "")")
                         } else {
                             Text("データ未取得")
                         }
                     }
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     Spacer()
                 }
                 .padding(.top, 2)
@@ -2114,16 +2279,6 @@ struct AIMeterCardView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if let win = note.object as? NSWindow, isDesktopWidgetWindow(win) {
                 monitor.isDesktopWidgetOpen = false
-            }
-        }
-        .onAppear {
-            if isMenuBar && monitor.autoShowWidgetOnLaunch && !monitor.hasAutoOpenedWidgetOnLaunch {
-                monitor.hasAutoOpenedWidgetOnLaunch = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    openOrRestoreDesktopWidgetWindow(monitor: monitor) { id in
-                        openWindow(id: id)
-                    }
-                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showDesktopWidgetRequest)) { _ in
@@ -2252,10 +2407,44 @@ struct AIMeterCardView: View {
     }
 }
 
+// MARK: - Launch window preference
+/// The introduction must stay reachable, so it overrides the "off" setting.
+func shouldShowDesktopWindowAtLaunch(defaults: UserDefaults) -> Bool {
+    !CollectionIntroduction.hasAcknowledged(in: defaults)
+        || (defaults.object(forKey: "autoShowWidgetOnLaunch") as? Bool ?? true)
+}
+
+/// The status item label exists from launch, unlike the menu's content which
+/// appears only when the user first opens it.
+private struct MenuBarLabelView: View {
+    @ObservedObject var monitor: UsageMonitor
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "gauge.with.needle.fill")
+            Text(monitor.menuBarTitle)
+        }
+        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+        .onAppear {
+            guard !monitor.hasAppliedLaunchWindowPreference else { return }
+            monitor.hasAppliedLaunchWindowPreference = true
+            guard shouldShowDesktopWindowAtLaunch(defaults: .standard) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                openOrRestoreDesktopWidgetWindow(monitor: monitor) { openWindow(id: $0) }
+            }
+        }
+    }
+}
+
 // MARK: - App Delegate
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
+        // SwiftUI opens the first Window scene by itself; honor "off" here.
+        if !shouldShowDesktopWindowAtLaunch(defaults: .standard) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { closeDesktopWidgetWindow() }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -2284,11 +2473,7 @@ struct AIMeterApp: App {
         MenuBarExtra {
             AIMeterCardView(monitor: monitor, isMenuBar: true)
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "gauge.with.needle.fill")
-                Text(monitor.menuBarTitle)
-            }
-            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+            MenuBarLabelView(monitor: monitor)
         }
         .menuBarExtraStyle(.window)
 
