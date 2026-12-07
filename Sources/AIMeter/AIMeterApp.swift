@@ -301,33 +301,11 @@ final class UsageMonitor: ObservableObject {
     /// Codex collection pipeline, so a selection made in settings is the
     /// selection the pipeline reads.
     let storeBookmarks: StoreBookmarkStore
-    private let storeAccessCoordinator = StoreAccessCoordinator()
-    private let storeCodexPipeline: StoreCodexPipeline
-    /// The latest Codex pipeline outcome in display terms. Store builds
-    /// publish it on every refresh, including runs that produced no
-    /// displayable usage, so views can explain the state instead of
-    /// falling back to a number.
-    @Published private(set) var storeCodexPresentation: StoreCodexPipeline.Presentation?
-    private let storeClaudePipeline: StoreClaudePipeline
-    /// The latest Claude pipeline outcome in display terms. Claude
-    /// values are reference-classified in this slice, so the
-    /// presentation never carries data for the confirmed display; it is
-    /// published so views can explain the state.
-    @Published private(set) var storeClaudePresentation: StoreClaudePipeline.Presentation?
-    private let storeCopilotPipeline: StoreCopilotPipeline
-    /// The latest Copilot pipeline outcome in display terms. Copilot
-    /// values are reference-classified in this slice, so the
-    /// presentation never carries data for the confirmed display; it is
-    /// published so views can explain the state.
-    @Published private(set) var storeCopilotPresentation: StoreCopilotPipeline.Presentation?
-    private let storeGeminiPipeline: StoreGeminiPipeline
-    /// The latest Gemini pipeline outcome in display terms. Gemini
-    /// chats values are measured in this slice, so the presentation
-    /// can carry data for the confirmed display; it is published on
-    /// every refresh, including runs that produced no displayable
-    /// usage, so views can explain the state instead of falling back
-    /// to a number.
-    @Published private(set) var storeGeminiPresentation: StoreGeminiPipeline.Presentation?
+    private let storeRunner: StoreCollectionRunner
+    private var storeCollectionTask: Task<[StoreServiceReport], Error>?
+    /// Published on every refresh, including runs without a usage value, so
+    /// views can explain each service instead of falling back to a number.
+    @Published private(set) var storeBoard = StoreRunBoard()
     #endif
 
     init(defaults: UserDefaults = .standard, startMonitoring: Bool = true,
@@ -390,10 +368,7 @@ final class UsageMonitor: ObservableObject {
         #if AIMETER_APP_STORE
         let storeBookmarks = StoreBookmarkStore(defaults: defaults)
         self.storeBookmarks = storeBookmarks
-        self.storeCodexPipeline = StoreCodexPipeline(bookmarks: storeBookmarks)
-        self.storeClaudePipeline = StoreClaudePipeline(bookmarks: storeBookmarks)
-        self.storeCopilotPipeline = StoreCopilotPipeline(bookmarks: storeBookmarks)
-        self.storeGeminiPipeline = StoreGeminiPipeline(bookmarks: storeBookmarks)
+        self.storeRunner = StoreCollectionRunner(bookmarks: storeBookmarks)
         #endif
         self.integrationSettingsObservation = IntegrationSettingsObservation(
             defaults: defaults, openAI: openAIPermitSlot, gemini: geminiPermitSlot,
@@ -530,9 +505,8 @@ final class UsageMonitor: ObservableObject {
     @discardableResult
     func autoAddDetectedSubscriptions(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
         #if AIMETER_APP_STORE
-        let candidateIds = detectedProviderIds.isEmpty
-            ? ["grokbot", "claude", "windsurf", "copilot", "cursor"]
-            : detectedProviderIds
+        // The sandbox cannot look for installed tools.
+        let candidateIds: [String] = []
         #else
         let candidateIds = LocalUsageCollector.detectInstalledProviders(home: home, enabledProviderIDs: nil)
         #endif
@@ -599,6 +573,10 @@ final class UsageMonitor: ObservableObject {
     }
 
     var openaiMetrics: [PeriodUsageMetric] {
+        #if AIMETER_APP_STORE
+        // No value is not zero usage.
+        guard storeBoard.hasUsage("openai") || openAIAPIResult != nil || openaiServerPct != nil else { return [] }
+        #endif
         let all = [
             PeriodUsageMetric(
                 period: .twoHours,
@@ -641,6 +619,9 @@ final class UsageMonitor: ObservableObject {
     }
 
     var geminiMetrics: [PeriodUsageMetric] {
+        #if AIMETER_APP_STORE
+        guard storeBoard.hasUsage("gemini") else { return [] }
+        #endif
         let all = [
             PeriodUsageMetric(period: .twoHours, usedTokens: geminiUsed2h, limitTokens: geminiTokenLimit2h, requiresOfficialQuota: true),
             PeriodUsageMetric(period: .fiveHours, usedTokens: geminiUsed5h, limitTokens: geminiTokenLimit5h, requiresOfficialQuota: true),
@@ -653,6 +634,10 @@ final class UsageMonitor: ObservableObject {
     }
 
     func metrics(for sub: CustomSubscriptionConfig) -> [PeriodUsageMetric] {
+        #if AIMETER_APP_STORE
+        // No Store source yields period usage for these services.
+        return []
+        #else
         let baseKey = sub.id.split(separator: "_").first.map(String.init) ?? sub.id
         let live = customProviderLiveUsage[sub.id] ?? customProviderLiveUsage[baseKey]
         let u2h = live?.usedByPeriod?.twoHours ?? sub.manualUsed2h
@@ -705,6 +690,7 @@ final class UsageMonitor: ObservableObject {
         ]
         let filtered = all.filter { $0.period.map { sub.isPeriodEnabled($0) } ?? false }
         return filtered.isEmpty ? [all.last!] : filtered
+        #endif
     }
 
     func effectiveCostUSD(for sub: CustomSubscriptionConfig) -> Double {
@@ -855,7 +841,15 @@ final class UsageMonitor: ObservableObject {
         collectionError = nil
         sanitizeSettings()
         defer {
-            if collectionError == nil && !refreshAfterPolicyChange {
+            #if AIMETER_APP_STORE
+            // Without any value there is no reading to date. Another service's
+            // error does not stop dating the values this run did read.
+            let datable = hasUsageSnapshot && !storeBoard.hasStaleValue
+                && (collectionError == nil || collectionError == storeBoard.errorMessage)
+            #else
+            let datable = collectionError == nil
+            #endif
+            if datable && !refreshAfterPolicyChange {
                 // A failed API leaves its last values on screen; date them honestly.
                 let keptDates = [openaiAPIError == nil ? nil : openAIAPIResult?.fetchedAt,
                                  geminiAPIError == nil ? nil : geminiAPIResult?.fetchedAt].compactMap { $0 }
@@ -871,13 +865,19 @@ final class UsageMonitor: ObservableObject {
         }
 
         let error = await RefreshSequence.run(local: {
+            #if AIMETER_APP_STORE
+            // The direct collector reads home-directory paths without user
+            // grants; Store builds use the verified scoped pipelines.
+            try await collectStoreLogs()
+            #else
             applyLocalSnapshot(try await runLocalCollectorScript())
+            #endif
         }, remote: {
             await refreshConfiguredAPIs()
         })
         if let error, !(error is CancellationError) {
             #if AIMETER_APP_STORE
-            collectionError = "ローカルログの読み取りは準備中です。"
+            collectionError = "利用状況を更新できませんでした。更新を再試行してください"
             #else
             collectionError = "利用状況を更新できませんでした。設定とログの場所を確認して再試行してください"
             #endif
@@ -1283,67 +1283,60 @@ final class UsageMonitor: ObservableObject {
         localCollectionPermitSlot.revoke()
         localCollectionPermit?.revoke()
         localCollectionTask?.cancel()
+        #if AIMETER_APP_STORE
+        storeCollectionTask?.cancel()
+        #endif
         localCollectionGeneration = UUID()
         if isRefreshing { refreshAfterPolicyChange = true }
     }
 
     #if AIMETER_APP_STORE
-    /// The synchronization boundary the Store selection UI requires: an
-    /// actual selection change invalidates in-flight collection before the
-    /// saved selection is replaced, then a refresh under the new selection
-    /// follows. Panel cancellation never reaches this method, so an
-    /// existing grant survives a cancelled panel.
+    /// The synchronization boundary the Store selection UI requires. Both this
+    /// and the publication of a run happen on the main actor, so a run started
+    /// under the previous selection cannot publish after this returns. Panel
+    /// cancellation never reaches this method.
     func performStoreSelectionChange(sourceID: String, operation: @escaping () throws -> Void) async throws {
-        try await storeAccessCoordinator.changeSelection(operation)
         invalidateLocalCollection()
-        if !isRefreshing, automaticallyPublishSnapshots {
-            Task { await self.refresh() }
+        // The old selection's value must not outlive it.
+        storeBoard.forget(String(sourceID.prefix { $0 != "." }))
+        applyStoreBoard()
+        defer {
+            if !isRefreshing, automaticallyPublishSnapshots { Task { await self.refresh() } }
         }
+        try operation()
+    }
+
+    private func applyStoreBoard() {
+        if let data = storeBoard.usageData {
+            applyLocalSnapshot(data)
+        } else {
+            applyLocalSnapshot(nil)
+            applyAPIResults()
+            if let date = [openAIAPIResult?.fetchedAt].compactMap({ $0 }).max() { recordUsageUpdate(at: date) }
+        }
+    }
+
+    private func collectStoreLogs() async throws {
+        let generation = UUID()
+        localCollectionGeneration = generation
+        let ids = enabledLocalProviderIDs
+        let runner = storeRunner
+        let task = Task { try await runner.collect(ids) }
+        storeCollectionTask = task
+        let reports = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: { task.cancel() }
+        guard generation == localCollectionGeneration, ids == enabledLocalProviderIDs else {
+            throw CancellationError()
+        }
+        storeBoard.apply(reports)
+        applyStoreBoard()
+        collectionError = storeBoard.errorMessage
     }
     #endif
 
+    #if !AIMETER_APP_STORE
     private func runLocalCollectorScript() async throws -> LocalUsageData {
-        #if AIMETER_APP_STORE
-        // The direct collector reads home-directory paths without user
-        // grants, so Store builds collect through the verified scoped
-        // pipelines instead (docs/STORE_CONNECTION_DESIGN.md, stages 4
-        // and 6). Codex and Gemini chats are the services whose runs
-        // can produce displayable usage data; their payloads are
-        // merged field-wise into one snapshot. The Claude and Copilot
-        // pipelines publish their presentations only, because their
-        // values are reference-classified in these slices and never
-        // enter the confirmed display. Every
-        // other service stays unconnected in Store builds. A run that
-        // produced no displayable usage keeps the current display instead
-        // of applying an empty snapshot, so an unselected, unverifiable,
-        // or data-absent source never renders as zero.
-        let storeIDs = enabledLocalProviderIDs
-        var storeData: LocalUsageData?
-        if storeIDs.contains("openai") {
-            let presentation = try await storeCodexPipeline.collect()
-            storeCodexPresentation = presentation
-            storeData = presentation.data
-        }
-        if storeIDs.contains(StoreClaudePipeline.serviceID) {
-            storeClaudePresentation = try await storeClaudePipeline.collect()
-        }
-        if storeIDs.contains(StoreCopilotPipeline.serviceID) {
-            storeCopilotPresentation = try await storeCopilotPipeline.collect()
-        }
-        if storeIDs.contains(StoreGeminiPipeline.serviceID) {
-            let presentation = try await storeGeminiPipeline.collect()
-            storeGeminiPresentation = presentation
-            if let geminiData = presentation.data {
-                var merged = storeData ?? LocalUsageData()
-                merged.geminiUsedTokens = geminiData.geminiUsedTokens
-                merged.geminiCostUSD = geminiData.geminiCostUSD
-                merged.geminiUsedByPeriod = geminiData.geminiUsedByPeriod
-                storeData = merged
-            }
-        }
-        if let storeData { return storeData }
-        throw StoreCollectionUnavailable.notConnected
-        #else
         let generation = UUID()
         localCollectionGeneration = generation
         let ids = enabledLocalProviderIDs
@@ -1372,8 +1365,8 @@ final class UsageMonitor: ObservableObject {
         }
         try permit.check()
         return result
-        #endif
     }
+    #endif
 
     func loadLocalJSON(from customURL: URL? = nil) -> LocalUsageData? {
         let url = customURL ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ai_meter_usage.json")
@@ -2345,6 +2338,14 @@ struct AIMeterCardView: View {
     @ViewBuilder
     private var providerSectionsStack: some View {
         VStack(alignment: .leading, spacing: 6) {
+            #if AIMETER_APP_STORE
+            if monitor.showOpenAISection { StoreStatusCard(monitor: monitor, serviceID: "openai", title: "OpenAI") }
+            if monitor.showGeminiSection { StoreStatusCard(monitor: monitor, serviceID: "gemini", title: "Gemini") }
+            ForEach(visibleCustomSubscriptions) { sub in
+                StoreStatusCard(monitor: monitor, serviceID: sub.id, title: sub.name)
+            }
+            #endif
+
             if monitor.showOpenAISection {
                 ProviderUsageSection(
                     title: "OpenAI",
@@ -2406,6 +2407,41 @@ struct AIMeterCardView: View {
         }
     }
 }
+
+#if AIMETER_APP_STORE
+/// Explains a service that has no value, a partial one, or reference values.
+struct StoreStatusCard: View {
+    @ObservedObject var monitor: UsageMonitor
+    let serviceID: String
+    var title: String?
+
+    private var baseID: String { LocalUsageCollector.baseProviderID(serviceID) }
+
+    var body: some View {
+        let report = monitor.storeBoard.reports[baseID]
+        let connected = StoreSourceCatalog.connectedService(id: baseID) != nil
+        let message = connected ? (report.map(\.message) ?? "まだ読み取っていません。")
+            : "Mac App Store版はこのサービスの収集に対応していません。"
+        let references = report?.references ?? []
+        if message != nil || !references.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                if let title { Text(title).font(.subheadline.weight(.semibold)) }
+                if let message { Text(message) }
+                if monitor.showUsageAmounts {
+                    ForEach(references, id: \.label) { Text("\($0.label): \($0.amount)") }
+                } else if !references.isEmpty {
+                    Text("参考値は「一般 → トークン量・利用回数を表示」をオンにすると表示します。")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+#endif
 
 // MARK: - Launch window preference
 /// The introduction must stay reachable, so it overrides the "off" setting.

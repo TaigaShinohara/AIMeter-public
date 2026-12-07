@@ -41,7 +41,7 @@ enum HelpQuestions {
     private static let collectionAnswer = "サービスごとに許可した場所のローカルログを、このMac内で期間ごとに集計します。会話本文は保存・送信しません。任意のOpenAI連携では組織のAPI利用量・費用も使います。GCP連携には対応していません。"
     private static let otherDevicesAnswer = "ローカル集計は、このMacで読み取りを許可したログだけが対象です。ブラウザやスマホの会話を直接読む機能はありません。任意のOpenAI連携には、設定した組織のMac以外からのAPI利用分が含まれることがあります。"
     private static let pathAnswer = "「サービス連携」でサービスを選び、「読み取り先」でフォルダまたはファイルを選択してから更新してください。保存済みの選択を確認できない場合は、再選択します。"
-    private static let antigravityAnswer = "Mac App Store版はAntigravityの公式残量取得に対応していません。Geminiの読み取り先でAntigravityのログを許可した場合も、集計するのは推定使用量です。"
+    private static let antigravityAnswer = "Mac App Store版はAntigravityの公式残量取得とログの集計に対応していません。GeminiはGeminiのチャットログだけを集計します。"
     #else
     private static let collectionAnswer = "各AIツールがこのMacに保存したログやデータベースを、期間ごとに集計します。会話本文は保存・送信しません。任意のOpenAI・GCP連携では、組織・プロジェクトのAPI利用量も使います。"
     private static let otherDevicesAnswer = "ローカル集計は、このMacに保存されたログだけが対象です。ブラウザやスマホの会話を直接読む機能はありません。任意のOpenAI・GCP連携には、設定した組織・プロジェクトのMac以外からのAPI利用分が含まれることがあります。"

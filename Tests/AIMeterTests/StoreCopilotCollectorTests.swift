@@ -120,6 +120,6 @@ final class StoreCopilotCollectorTests: XCTestCase {
         XCTAssertThrowsError(try collect(limits))
         limits.tree.totalBytes = 10_000
         limits.tree.lineBytes = line.utf8.count - 1
-        XCTAssertThrowsError(try collect(limits))
+        XCTAssertEqual(try collect(limits).state, .invalid)
     }
 }

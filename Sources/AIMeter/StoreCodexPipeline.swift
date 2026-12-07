@@ -20,6 +20,8 @@ struct StoreCodexPipeline {
     /// a caller may apply to the app's display, and it is present only when
     /// the run produced usage totals under a confirmed display state.
     struct Presentation: Equatable {
+        /// The run stopped at a size, count, or time limit.
+        var exceededLimit = false
         /// Display state per catalog source of the Codex service.
         let sourceStates: [String: StoreDisplayState]
         /// Service-level coverage of this run, from the state snapshot.
@@ -75,7 +77,9 @@ struct StoreCodexPipeline {
             return await presentation(data: nil)
         } catch let failure as StoreSafeFileTree.Failure {
             _ = await state.finish(Self.result(treeFailure: failure), source: Self.sourceID, run: run)
-            return await presentation(data: nil)
+            var result = await presentation(data: nil)
+            result.exceededLimit = failure == .limit
+            return result
         } catch is CancellationError {
             // The source stays in the collecting state; the next run's
             // begin() supersedes this one and rejects its late results.

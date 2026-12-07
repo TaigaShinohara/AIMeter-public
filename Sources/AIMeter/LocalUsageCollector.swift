@@ -183,44 +183,71 @@ enum LocalUsageCollector {
         var malformedRecords = 0
         var inconsistentCounters = false
         var codexFiles: [CodexFile] = []
-        _ = try StoreSafeFileTree.read(rootDirectoryFD: rootFD, limits: limits,
-            includeFile: { path, metadata in
-                guard let name = path.last, !name.hasPrefix(".") else { return false }
-                return name.hasSuffix(".jsonl") && metadata.modificationTime >= cutoff
-            }, descendDirectory: { path, _ in
-                guard let name = path.last else { return false }
-                return !name.hasPrefix(".")
-            }, beforeOpen: beforeOpen, visitFile: { path, _, nextChunk in
-                var file = CodexFile(path: path.joined(separator: "/"), records: [])
-                var usageUntrustedInFile = false
-                func accept(_ line: String) throws {
-                    if let record = try parseCodexLine(line) { file.records.append(record) }
-                }
-                try readStoreCodexLines(nextChunk: nextChunk, lineLimit: limits.lineBytes) { line in
-                    switch classifyStoreCodexLine(line) {
-                    case .irrelevant:
-                        // Session identity is needed to recognise forked history.
-                        if line.contains("\"session_meta\"") { try accept(line) }
-                    case let .malformed(usageMayBeInvalid):
-                        malformedRecords += 1
-                        // The malformed event could be a cumulative usage
-                        // point. Do not shift its unknown increment to the
-                        // timestamp of a later event from the same file.
-                        if usageMayBeInvalid { usageUntrustedInFile = true }
-                    case let .record(sanitized, partial, invalidUsage):
-                        if partial { malformedRecords += 1 }
-                        if invalidUsage { usageUntrustedInFile = true }
-                        if usageUntrustedInFile {
-                            try accept(try removingStoreUsage(from: sanitized))
-                        } else {
-                            try accept(sanitized)
-                        }
+        func scan(_ include: @escaping (String, Date) -> Bool) throws {
+            var pendingFile: CodexFile?
+            var pendingMalformed = 0
+            _ = try StoreSafeFileTree.read(rootDirectoryFD: rootFD, limits: limits,
+                includeFile: { path, metadata in
+                    guard let name = path.last, !name.hasPrefix("."), name.hasSuffix(".jsonl") else { return false }
+                    return include(name, metadata.modificationTime)
+                }, descendDirectory: { path, _ in
+                    guard let name = path.last else { return false }
+                    return !name.hasPrefix(".")
+                }, beforeOpen: beforeOpen, visitFile: { path, _, nextChunk in
+                    var file = CodexFile(path: path.joined(separator: "/"), records: [])
+                    var usageUntrustedInFile = false
+                    pendingMalformed = 0
+                    func accept(_ line: String) throws {
+                        if let record = try parseCodexLine(line) { file.records.append(record) }
                     }
-                }
-                codexFiles.append(file)
-            })
+                    try StoreSafeFileTree.readLines(nextChunk: nextChunk, limit: limits.lineBytes,
+                        markers: ["\"token_count\""], oversized: { containsUsage in
+                            if containsUsage { pendingMalformed += 1 }
+                        }, body: { data in
+                            guard let line = String(data: data, encoding: .utf8) else {
+                                pendingMalformed += 1
+                                usageUntrustedInFile = true
+                                return
+                            }
+                            switch classifyStoreCodexLine(line) {
+                            case .irrelevant:
+                                // Session identity is needed to recognise forked history.
+                                if line.contains("\"session_meta\"") { try accept(line) }
+                            case let .malformed(usageMayBeInvalid):
+                                pendingMalformed += 1
+                                // The malformed event could be a cumulative usage
+                                // point. Do not shift its unknown increment to the
+                                // timestamp of a later event from the same file.
+                                if usageMayBeInvalid { usageUntrustedInFile = true }
+                            case let .record(sanitized, partial, invalidUsage):
+                                if partial { pendingMalformed += 1 }
+                                if invalidUsage { usageUntrustedInFile = true }
+                                if usageUntrustedInFile {
+                                    try accept(try removingStoreUsage(from: sanitized))
+                                } else {
+                                    try accept(sanitized)
+                                }
+                            }
+                        })
+                    pendingFile = file
+                }, finishFile: { accepted in
+                    if accepted, let file = pendingFile {
+                        codexFiles.append(file)
+                        malformedRecords += pendingMalformed
+                    } else {
+                        malformedRecords += 1
+                    }
+                    pendingFile = nil
+                })
+        }
+        try scan { _, modified in modified >= cutoff }
+        // A fork repeats its parent's history, even when the parent is no longer recent.
+        let parents = Set(codexFiles.compactMap { $0.session.forkedFrom }.filter { !$0.isEmpty })
+        if !parents.isEmpty {
+            try scan { name, modified in modified < cutoff && parents.contains { name.contains($0) } }
+        }
         let parsed = try aggregateCodex(codexFiles.sorted { $0.path < $1.path }, now: now, cutoffs: cutoffs,
-                                        chronologicalRateLimits: true, rejectCounterRegression: true,
+                                        chronologicalRateLimits: true,
                                         onCounterInconsistency: { inconsistentCounters = true })
         let hasUsage = parsed.validRecords > 0
         let hasQuota = parsed.serverPct != nil || parsed.resetAt != nil
@@ -339,35 +366,6 @@ enum LocalUsageCollector {
         // an empty or metadata-only object to erase usable window values.
         guard meaningfulWindows > 0 else { return nil }
         return (rate, incomplete)
-    }
-
-    /// Inspect every bounded line without reopening paths. Oversized lines fail
-    /// closed even if apparently unrelated: their type cannot be determined.
-    private static func readStoreCodexLines(nextChunk: () throws -> Data, lineLimit: Int,
-                                           body: (String) throws -> Void) throws {
-        guard lineLimit > 0 else { throw StoreSafeFileTree.Failure.limit }
-        var pending = Data()
-        func consume(_ bytes: Data) throws {
-            guard bytes.count <= lineLimit - pending.count else { throw StoreSafeFileTree.Failure.limit }
-            pending.append(bytes)
-        }
-        func deliver() throws {
-            guard let line = String(data: pending, encoding: .utf8) else { throw BoundedInput.Failure.encoding }
-            try body(line)
-            pending.removeAll(keepingCapacity: true)
-        }
-        while true {
-            let chunk = try nextChunk()
-            if chunk.isEmpty { break }
-            var start = chunk.startIndex
-            while let end = chunk[start...].firstIndex(of: 10) {
-                try consume(chunk[start..<end])
-                try deliver()
-                start = end + 1
-            }
-            if start < chunk.endIndex { try consume(chunk[start...]) }
-        }
-        if !pending.isEmpty { try deliver() }
     }
 
     /// Preliminary Store-only collection. Callers must hold security-scoped
@@ -766,7 +764,6 @@ enum LocalUsageCollector {
 
     private static func aggregateCodex(_ files: [CodexFile], now: Date, cutoffs: [String: Date],
                                        chronologicalRateLimits: Bool = false,
-                                       rejectCounterRegression: Bool = false,
                                        onCounterInconsistency: () -> Void = {}) throws -> CodexResult {
         var usedCounts = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
         var rawCounts = ["2h": 0, "5h": 0, "1d": 0, "7d": 0, "30d": 0]
@@ -793,7 +790,6 @@ enum LocalUsageCollector {
         for file in files {
             let inherited = file.session.forkedFrom.flatMap { historyByID[$0] } ?? []
             var prevTuple: CodexTotals?
-            var countersUntrustedInFile = false
             var ownEvents = Set<Seen>()
             for case let .event(event) in file.records {
                 let tsStr = event.timestamp
@@ -810,17 +806,12 @@ enum LocalUsageCollector {
                 }
 
                 guard let cur = event.totals, let dt = event.date else { continue }
-                // A discontinuity makes later cumulative values in this file
-                // ambiguous. Keep the last accepted baseline but discard all
-                // following usage from this file; the next file has a new baseline.
-                if rejectCounterRegression && countersUntrustedInFile { continue }
-                if rejectCounterRegression, let prev = prevTuple {
-                    if cur.input < prev.input || cur.cached < prev.cached || cur.output < prev.output
-                        || cur.cached - prev.cached > cur.input - prev.input {
-                        countersUntrustedInFile = true
-                        onCounterInconsistency()
-                        continue
-                    }
+                // A discontinuity is counted exactly like the direct collector
+                // (negative deltas clamp to zero and the new value becomes the
+                // baseline); the Store result is only marked incomplete.
+                if let prev = prevTuple, cur.input < prev.input || cur.cached < prev.cached || cur.output < prev.output
+                    || cur.cached - prev.cached > cur.input - prev.input {
+                    onCounterInconsistency()
                 }
                 if event.hasCounts { validRecords += 1 }
                 let key = Seen(timestamp: tsStr, totals: cur, last: event.last)

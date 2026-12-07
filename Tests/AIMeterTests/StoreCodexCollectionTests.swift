@@ -207,7 +207,7 @@ final class StoreCodexCollectionTests: XCTestCase {
         }
     }
 
-    func testCounterRegressionAndImpossibleCachedDeltaStopThatFile() throws {
+    func testCounterRegressionAndImpossibleCachedDeltaStayPartialAndMatchDirect() async throws {
         let invalid: [(input: Int, cached: Int, output: Int)] = [
             (99, 30, 10),  // input decreased
             (100, 29, 10), // cached decreased
@@ -220,8 +220,9 @@ final class StoreCodexCollectionTests: XCTestCase {
                                 row(input: 200, cached: 40, output: 20)].joined(separator: "\n")
             try Data(contents.utf8).write(to: sessions.appendingPathComponent("log.jsonl"))
             guard case let .partial(result) = try store() else { return XCTFail("Expected partial result for \(value)") }
-            // Only the first, trustworthy cumulative value is included.
-            XCTAssertEqual(result.openaiUsedTokens, 83)
+            let direct = try await LocalUsageCollector.collectAndSave(targetFileURL: root.appendingPathComponent("result.json"),
+                customPaths: ["openai": sessions.path], enabledProviderIDs: ["openai"], home: root)
+            XCTAssertEqual(result.openaiUsedTokens, direct.openaiUsedTokens)
         }
     }
 
@@ -230,12 +231,7 @@ final class StoreCodexCollectionTests: XCTestCase {
         try Data(discontinuous.utf8).write(to: sessions.appendingPathComponent("first.jsonl"))
         try Data((try row(input: 7)).utf8).write(to: sessions.appendingPathComponent("second.jsonl"))
         guard case let .partial(result) = try store() else { return XCTFail("Expected partial result") }
-        XCTAssertEqual(result.openaiUsedTokens, 107)
-
-        // The direct-distribution collector retains its prior clamping policy.
-        let direct = try await LocalUsageCollector.collectAndSave(targetFileURL: root.appendingPathComponent("result.json"),
-            customPaths: ["openai": sessions.path], enabledProviderIDs: ["openai"], home: root)
-        XCTAssertEqual(direct.openaiUsedTokens, 157)
+        XCTAssertEqual(result.openaiUsedTokens, 157)
     }
 
     func testConsistentCounterIncrementsRemainComplete() throws {
@@ -275,14 +271,26 @@ final class StoreCodexCollectionTests: XCTestCase {
         }))
     }
 
-    func testOversizedLineFailsEvenWhenItAppearsUnrelated() throws {
+    func testOversizedLineIsSkippedAndOnlyUsageMakesResultPartial() throws {
         let file = sessions.appendingPathComponent("log.jsonl")
         var limits = StoreSafeFileTree.Limits()
         limits.lineBytes = 256
         let unrelated = String(repeating: "x", count: 500) + "\n"
         try Data((unrelated + (try row(input: 4))).utf8).write(to: file)
-        XCTAssertThrowsError(try store(limits: limits))
-        try Data((String(repeating: "x", count: 500) + "\"token_count\"").utf8).write(to: file)
-        XCTAssertThrowsError(try store(limits: limits))
+        guard case let .complete(complete) = try store(limits: limits) else { return XCTFail("Expected complete") }
+        XCTAssertEqual(complete.openaiUsedTokens, 4)
+        let usage = String(repeating: "x", count: 500) + "\"token_count\"\n"
+        try Data((usage + (try row(input: 4))).utf8).write(to: file)
+        guard case let .partial(partial) = try store(limits: limits) else { return XCTFail("Expected partial") }
+        XCTAssertEqual(partial.openaiUsedTokens, 4)
+    }
+
+    func testOversizedFileDoesNotDiscardOtherFiles() throws {
+        var limits = StoreSafeFileTree.Limits()
+        limits.fileBytes = 1_000
+        try Data(repeating: 7, count: 2_000).write(to: sessions.appendingPathComponent("big.jsonl"))
+        try Data((try row(input: 4)).utf8).write(to: sessions.appendingPathComponent("small.jsonl"))
+        guard case let .partial(result) = try store(limits: limits) else { return XCTFail("Expected partial") }
+        XCTAssertEqual(result.openaiUsedTokens, 4)
     }
 }

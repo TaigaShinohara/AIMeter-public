@@ -55,6 +55,8 @@ struct StoreCopilotPipeline {
     /// only payload a caller may read values from, and it is present
     /// only when the state accepted a reference result for this run.
     struct Presentation: Equatable {
+        /// The run stopped at a size, count, or time limit.
+        var exceededLimit = false
         /// Display state per connected source of the Copilot service.
         /// Only `copilot.sessions` is connected in this slice.
         let sourceStates: [String: StoreDisplayState]
@@ -104,7 +106,9 @@ struct StoreCopilotPipeline {
             return await presentation(reference: nil)
         } catch let failure as StoreSafeFileTree.Failure {
             _ = await state.finish(Self.result(treeFailure: failure), source: Self.sourceID, run: run)
-            return await presentation(reference: nil)
+            var result = await presentation(reference: nil)
+            result.exceededLimit = failure == .limit
+            return result
         } catch is CancellationError {
             // The source stays in the collecting state; the next run's
             // begin() supersedes this one and rejects its late results.

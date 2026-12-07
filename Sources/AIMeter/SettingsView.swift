@@ -183,6 +183,7 @@ private struct GeneralSettingsView: View {
 }
 
 // MARK: - Application Updates
+#if !AIMETER_APP_STORE
 private struct AppUpdateSettingsSection: View {
     @ObservedObject private var updater = AppUpdater.shared
     @State private var confirmDevelopmentUpdate = false
@@ -244,6 +245,8 @@ private struct AppUpdateSettingsSection: View {
     }
 }
 
+#endif
+
 // MARK: - Services Settings Tab
 private struct ServicesSettingsView: View {
     @ObservedObject var monitor: UsageMonitor
@@ -261,7 +264,7 @@ private struct ServicesSettingsView: View {
     }
 
     private var presetOptions: [PresetOption] {
-        [
+        let all = [
             PresetOption(id: "claude", label: "Anthropic Claude", config: .claudePreset()),
             PresetOption(id: "cursor", label: "Cursor", config: .cursorPreset()),
             PresetOption(id: "windsurf", label: "Windsurf", config: .windsurfPreset()),
@@ -273,6 +276,11 @@ private struct ServicesSettingsView: View {
             PresetOption(id: "poe", label: "Poe", config: .poePreset()),
             PresetOption(id: "trae", label: "Trae AI", config: .traePreset())
         ]
+        #if AIMETER_APP_STORE
+        return all.filter { StoreSourceCatalog.connectedService(id: $0.id) != nil }
+        #else
+        return all
+        #endif
     }
 
     private func isPresetAdded(_ id: String) -> Bool {
@@ -307,10 +315,12 @@ private struct ServicesSettingsView: View {
                         )
                         .tag("gemini")
 
+                        #if !AIMETER_APP_STORE
                         serviceRow(id: "antigravity", name: "Antigravity", icon: "sparkles",
                                    isEnabled: monitor.showAntigravitySection, hasCustomPath: false,
                                    isDetected: monitor.antigravityQuota != nil)
                             .tag("antigravity")
+                        #endif
                     }
 
                     if !monitor.customSubscriptions.isEmpty {
@@ -350,12 +360,14 @@ private struct ServicesSettingsView: View {
                             }
                             .disabled(added)
                         }
+                        #if !AIMETER_APP_STORE
                         Divider()
                         Button("＋ 新規カスタムサービス...") {
                             let newCustom = CustomSubscriptionConfig.blankCustom()
                             monitor.addSubscription(newCustom)
                             selectedServiceId = newCustom.id
                         }
+                        #endif
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -377,6 +389,7 @@ private struct ServicesSettingsView: View {
 
                     Spacer()
 
+                    #if !AIMETER_APP_STORE
                     Button {
                         let added = monitor.autoAddDetectedSubscriptions()
                         detectionResult = added.isEmpty
@@ -392,6 +405,7 @@ private struct ServicesSettingsView: View {
                     .controlSize(.small)
                     .buttonStyle(.bordered)
                     .help("Mac内のAIツールログを再スキャンして未登録サービスを追加")
+                    #endif
                 }
                 .padding(8)
 
@@ -429,6 +443,11 @@ private struct ServicesSettingsView: View {
                     .foregroundStyle(isEnabled ? .primary : .secondary)
 
                 HStack(spacing: 4) {
+                    #if AIMETER_APP_STORE
+                    Text(storeRowStatus(id))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    #else
                     if hasCustomPath {
                         Text("手動パス")
                             .font(.caption2)
@@ -442,6 +461,7 @@ private struct ServicesSettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
+                    #endif
                 }
             }
             Spacer()
@@ -453,6 +473,35 @@ private struct ServicesSettingsView: View {
         }
         .padding(.vertical, 6)
     }
+
+    #if AIMETER_APP_STORE
+    private func storeRowStatus(_ id: String) -> String {
+        let baseID = LocalUsageCollector.baseProviderID(id)
+        guard StoreSourceCatalog.connectedService(id: baseID) != nil else { return "未対応" }
+        guard let report = monitor.storeBoard.reports[baseID] else { return "未取得" }
+        if report.isError { return "要確認" }
+        if report.state == .notSelected { return "未選択" }
+        return report.usage != nil || !report.references.isEmpty ? "取得済み" : "データなし"
+    }
+
+    @ViewBuilder
+    private func storeSourceSection(for serviceID: String) -> some View {
+        let baseID = LocalUsageCollector.baseProviderID(serviceID)
+        SettingsSection("読み取り先") {
+            if let service = StoreSourceCatalog.connectedService(id: baseID) {
+                StoreSourcePickerView(
+                    service: service,
+                    bookmarks: monitor.storeBookmarks,
+                    performChange: { sourceID, operation in
+                        try await monitor.performStoreSelectionChange(sourceID: sourceID, operation: operation)
+                    }
+                )
+                .id(service.id)
+            }
+            StoreStatusCard(monitor: monitor, serviceID: serviceID)
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var detailForm: some View {
@@ -480,18 +529,7 @@ private struct ServicesSettingsView: View {
             }
 
             #if AIMETER_APP_STORE
-            if let codexService = StoreSourceCatalog.service(id: "openai") {
-                SettingsSection("読み取り先") {
-                    StoreSourcePickerView(
-                        service: codexService,
-                        bookmarks: monitor.storeBookmarks,
-                        onDefer: { _ in },
-                        performChange: { sourceID, operation in
-                            try await monitor.performStoreSelectionChange(sourceID: sourceID, operation: operation)
-                        }
-                    )
-                }
-            }
+            storeSourceSection(for: "openai")
             #else
             SettingsSection("ローカルログパス") {
                 logPathEditor(for: "openai")
@@ -582,16 +620,13 @@ private struct ServicesSettingsView: View {
                     .disabled(!monitor.showGeminiSection)
             }
 
+            #if AIMETER_APP_STORE
+            storeSourceSection(for: "gemini")
+            #else
             SettingsSection("ローカルログパス") {
                 logPathEditor(for: "gemini")
             }
 
-            #if AIMETER_APP_STORE
-            SettingsSection("GCPプロジェクト連携") {
-                Text("Mac App Store版ではCloud Monitoringとの連携に対応していません。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            #else
             SettingsSection("クラウド連携（任意）") {
                 DisclosureGroup("GCPプロジェクト") {
                     SettingsLabeledContent("GCP Project ID") {
@@ -661,62 +696,7 @@ private struct ServicesSettingsView: View {
             }
 
             #if AIMETER_APP_STORE
-            if currentSub.id == StoreClaudePipeline.serviceID,
-               let claudeService = StoreSourceCatalog.service(id: StoreClaudePipeline.serviceID) {
-                // Only the sources connected in this slice are offered:
-                // claude.logs. The claude.settings file selection joins
-                // this section when its own slice connects it.
-                SettingsSection("読み取り先") {
-                    StoreSourcePickerView(
-                        service: StoreSourceCatalog.Service(
-                            id: claudeService.id, displayName: claudeService.displayName,
-                            sources: claudeService.sources.filter { $0.id == StoreClaudePipeline.sourceID }),
-                        bookmarks: monitor.storeBookmarks,
-                        onDefer: { _ in },
-                        performChange: { sourceID, operation in
-                            try await monitor.performStoreSelectionChange(sourceID: sourceID, operation: operation)
-                        }
-                    )
-                }
-            } else if currentSub.id == StoreCopilotPipeline.serviceID,
-                      let copilotService = StoreSourceCatalog.service(id: StoreCopilotPipeline.serviceID) {
-                // The Copilot slice connects the service's only source,
-                // copilot.sessions, so the whole catalog entry is
-                // offered as-is.
-                SettingsSection("読み取り先") {
-                    StoreSourcePickerView(
-                        service: copilotService,
-                        bookmarks: monitor.storeBookmarks,
-                        onDefer: { _ in },
-                        performChange: { sourceID, operation in
-                            try await monitor.performStoreSelectionChange(sourceID: sourceID, operation: operation)
-                        }
-                    )
-                }
-            } else if currentSub.id == StoreGeminiPipeline.serviceID,
-                      let geminiService = StoreSourceCatalog.service(id: StoreGeminiPipeline.serviceID) {
-                // Only the sources connected in this slice are offered:
-                // gemini.chats. The gemini.brain selection is not
-                // offered: its values include a text-length estimate
-                // the first Store release does not present, so the
-                // brain input stays unconnected.
-                SettingsSection("読み取り先") {
-                    StoreSourcePickerView(
-                        service: StoreSourceCatalog.Service(
-                            id: geminiService.id, displayName: geminiService.displayName,
-                            sources: geminiService.sources.filter { $0.id == StoreGeminiPipeline.sourceID }),
-                        bookmarks: monitor.storeBookmarks,
-                        onDefer: { _ in },
-                        performChange: { sourceID, operation in
-                            try await monitor.performStoreSelectionChange(sourceID: sourceID, operation: operation)
-                        }
-                    )
-                }
-            } else {
-                SettingsSection("ローカルログパス") {
-                    logPathEditor(for: currentSub.id)
-                }
-            }
+            storeSourceSection(for: currentSub.id)
             #else
             SettingsSection("ローカルログパス") {
                 logPathEditor(for: currentSub.id)
@@ -825,9 +805,12 @@ private struct LimitsSettingsView: View {
                 Section("サービス選択") {
                     Text("OpenAI / Codex").tag("openai")
                     Text("Google Gemini").tag("gemini")
+                    // Store builds have no period usage to compare these with.
+                    #if !AIMETER_APP_STORE
                     ForEach(monitor.customSubscriptions) { sub in
                         Text(sub.name).tag(sub.id)
                     }
+                    #endif
                 }
             }
             .listStyle(.plain)
@@ -841,13 +824,20 @@ private struct LimitsSettingsView: View {
         .navigationTitle("制限")
     }
 
+    #if AIMETER_APP_STORE
+    private static let isStoreBuild = true
+    #else
+    private static let isStoreBuild = false
+    #endif
+
     @ViewBuilder
     private var detailLimitsForm: some View {
         if selectedServiceId == "openai" {
             openAILimitsForm
         } else if selectedServiceId == "gemini" {
             geminiLimitsForm
-        } else if let subIndex = monitor.customSubscriptions.firstIndex(where: { $0.id == selectedServiceId }) {
+        } else if !Self.isStoreBuild,
+                  let subIndex = monitor.customSubscriptions.firstIndex(where: { $0.id == selectedServiceId }) {
             customSubLimitsForm(subIndex: subIndex)
         } else {
             ContentUnavailableView("サービスを選択してください", systemImage: "gauge.with.needle")
