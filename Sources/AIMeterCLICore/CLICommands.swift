@@ -110,7 +110,7 @@ public struct CLIContext {
             ("valid", .bool(metric.isValid))
         ]
         if metric.isValid && metric.isRemainingAvailable {
-            pairs.append(("remaining_tokens", .int(metric.remainingTokens)))
+            pairs.append(("remaining_tokens", metric.hasTokenAllowance ? .int(metric.remainingTokens) : .null))
             pairs.append(("remaining_percent", .int(metric.remainingPercent)))
             pairs.append(("remaining_ratio", .double(metric.remainingRatio)))
             pairs.append(("remaining_source", .string(Self.sourceCode(metric.remainingSource))))

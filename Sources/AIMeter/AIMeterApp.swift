@@ -225,6 +225,7 @@ final class UsageMonitor: ObservableObject {
     private var widgetUpdatedAt: Date?
     @Published var widgetSharingError: String?
     @Published private(set) var temporaryDataCleanupError: String?
+    @Published private(set) var incompleteProviderIds: [String] = []
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private let apiClient: BoundedAPIClient
@@ -916,6 +917,7 @@ final class UsageMonitor: ObservableObject {
                 return (id, safe)
             })
             detectedProviderIds = localData.detectedProviders ?? []
+            incompleteProviderIds = localData.incompleteProviders ?? []
 
             // Automatically seed and clean up detected local accounts on first V2/V3 run
             if !didAutoSeedLocalProvidersV2 || !didMigrateHonestCostsV3 {
@@ -1567,7 +1569,7 @@ struct PeriodLimitRowView: View {
         }
         let prefix = metric.remainingSource == .configuredLimit ? "設定上限からの目安、" : ""
         let percentage = "\(prefix)残り \(metric.remainingPercent)パーセント"
-        guard showUsageAmounts && !metric.isQuotaOnly else { return percentage }
+        guard showUsageAmounts && metric.hasTokenAllowance else { return percentage }
         return "\(percentage)、残量の目安 \(formatCompactUsage(metric.remainingTokens, unit: unit)) \(unit)"
     }
 
@@ -1590,7 +1592,7 @@ struct PeriodLimitRowView: View {
                 RemainingQuotaGauge(ratio: ratio)
 
                 // Optional amount; percentages remain the default presentation.
-                if showUsageAmounts && !metric.isQuotaOnly {
+                if showUsageAmounts && metric.hasTokenAllowance {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text("約 \(usageText)")
                         Text(unit == "tokens" ? "トークン" : unit)

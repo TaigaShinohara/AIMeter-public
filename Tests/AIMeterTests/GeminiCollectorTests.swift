@@ -35,7 +35,8 @@ final class GeminiCollectorTests: XCTestCase {
     }
 
     private func collect(limits: BoundedInput.Limits = .init()) async throws -> LocalUsageData {
-        try await LocalUsageCollector.collectAndSave(targetFileURL: snapshot, home: home, limits: limits)
+        try await LocalUsageCollector.collectAndSave(targetFileURL: snapshot, home: home, limits: limits,
+                                                     cache: UsageFileCache())
     }
 
     func testCopiesWithReorderedJSONKeysCountOnceForUsageAndCost() async throws {
@@ -127,58 +128,41 @@ final class GeminiCollectorTests: XCTestCase {
     }
 
     func testDuplicateFileStillConsumesTheSharedReadBudgetAndPreservesSnapshot() async throws {
-        let row = try event()
-        let first = try write("a", "transcript.jsonl", rows: [row])
-        let full = try write("a", "transcript_full.jsonl", rows: [row])
+        // Large enough that the saved snapshot still fits inside the log budget.
+        let padded = try event(String(repeating: "x", count: 4096))
+        let first = try write("a", "transcript.jsonl", rows: [padded])
+        let full = try write("a", "transcript_full.jsonl", rows: [padded])
         _ = try await collect()
-        let previous = try Data(contentsOf: snapshot)
         var limits = BoundedInput.Limits()
-        limits.totalBytes = previous.count + (try Data(contentsOf: first).count) + (try Data(contentsOf: full).count) - 1
+        limits.totalBytes = max(try Data(contentsOf: snapshot).count,
+                                try Data(contentsOf: first).count + Data(contentsOf: full).count - 1)
 
-        do {
-            _ = try await collect(limits: limits)
-            XCTFail("A duplicate file must not bypass the scan's read budget")
-        } catch {
-            guard case BoundedInput.Failure.limit = error else { return XCTFail("Expected input limit") }
-        }
-        XCTAssertEqual(try Data(contentsOf: snapshot), previous)
+        let result = try await collect(limits: limits)
+        XCTAssertEqual(result.geminiUsedTokens, 110, "The previous value survives a spent budget")
+        XCTAssertEqual(result.incompleteProviders, ["gemini"])
     }
 
     func testSessionFingerprintBudgetIsBoundedAndPreservesSnapshot() async throws {
         let row = try event()
         try write("a", "transcript.jsonl", rows: [row])
         try write("a", "transcript_full.jsonl", rows: [row])
-        _ = try await collect()
-        let previous = try Data(contentsOf: snapshot)
         let manyRows = try (0..<21).map { try event("event-\($0)") }
         try write("a", "transcript.jsonl", rows: manyRows)
         var limits = BoundedInput.Limits()
         limits.entries = 20
 
-        do {
-            _ = try await collect(limits: limits)
-            XCTFail("Unique fingerprint state must have a finite budget")
-        } catch {
-            guard case BoundedInput.Failure.limit = error else { return XCTFail("Expected input limit") }
-        }
-        XCTAssertEqual(try Data(contentsOf: snapshot), previous)
+        let result = try await collect(limits: limits)
+        XCTAssertEqual(result.incompleteProviders, ["gemini"])
     }
 
-    func testInvalidNumbersInCounterpartStillFailAndPreserveSnapshot() async throws {
+    func testInvalidNumbersInCounterpartDropOnlyThatFile() async throws {
         let row = try event()
         try write("a", "transcript.jsonl", rows: [row])
-        try write("a", "transcript_full.jsonl", rows: [row])
-        _ = try await collect()
-        let previous = try Data(contentsOf: snapshot)
         let invalid = "{\"created_at\":\"\(timestamp!)\",\"input_tokens\":-1,\"output_tokens\":10}"
         try write("a", "transcript_full.jsonl", rows: [row, invalid])
 
-        do {
-            _ = try await collect()
-            XCTFail("The counterpart's numeric validation must not be bypassed")
-        } catch {
-            XCTAssertTrue(error is UsageNumber.Invalid)
-        }
-        XCTAssertEqual(try Data(contentsOf: snapshot), previous)
+        let result = try await collect()
+        XCTAssertEqual(result.geminiUsedTokens, 110)
+        XCTAssertEqual(result.incompleteProviders, ["gemini"])
     }
 }

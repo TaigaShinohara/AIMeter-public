@@ -135,24 +135,16 @@ final class PendingInputRegressionTests: XCTestCase {
             return
         }
         XCTAssertEqual(initial.providers?["windsurf"]?.usedByPeriod?.monthly, 17)
-        let previousBytes = try Data(contentsOf: destination)
         let targetBytes = Data("synthetic-wal-target".utf8)
         let target = try write("wal-target", bytes: targetBytes)
         let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
         try FileManager.default.createSymbolicLink(at: walURL, withDestinationURL: target)
 
-        do {
-            _ = try await LocalUsageCollector.collectAndSave(
-                targetFileURL: destination, customPaths: ["windsurf": dbURL.path], home: root
-            )
-            XCTFail("A WAL symlink must reject collection rather than replacing the previous aggregate")
-        } catch {
-            guard case BoundedInput.Failure.file = error else {
-                XCTFail("Expected WAL file-boundary rejection, got \(type(of: error))")
-                return
-            }
-        }
-        XCTAssertEqual(try Data(contentsOf: destination), previousBytes)
+        let rejected = try await LocalUsageCollector.collectAndSave(
+            targetFileURL: destination, customPaths: ["windsurf": dbURL.path], home: root
+        )
+        XCTAssertEqual(rejected.providers?["windsurf"]?.usedByPeriod?.monthly, 17)
+        XCTAssertEqual(rejected.incompleteProviders, ["windsurf"])
         XCTAssertEqual(try Data(contentsOf: target), targetBytes)
     }
 }

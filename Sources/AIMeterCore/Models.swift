@@ -144,17 +144,13 @@ public struct PeriodUsageMetric: Equatable, Identifiable {
         do {
             _ = try UsageNumber.checked(usedTokens)
             _ = try UsageNumber.checked(limitTokens)
-            var limit = limitTokens
+            let limit = limitTokens
             if let pct = serverUsedPercent {
                 _ = try UsageNumber.finite(pct)
-                if pct > 0.5, usedTokens > 0 {
-                    limit = max(usedTokens, try UsageNumber.roundedCount(Double(usedTokens) / (pct / 100)))
-                }
-                let ratio = min(1, max(0, (100 - pct) / 100))
-                let remaining = usedTokens > 0 && pct > 0.5
-                    ? try UsageNumber.difference(limit, usedTokens)
-                    : try UsageNumber.roundedCount(Double(limitTokens) * ratio)
-                return (limit, remaining, ratio)
+                // An official percentage says nothing about the token allowance,
+                // and after its reset it no longer describes the current window.
+                let ratio = isOfficialQuotaExpired ? 0 : min(1, max(0, (100 - pct) / 100))
+                return (0, 0, ratio)
             }
             let remaining = try UsageNumber.difference(limit, usedTokens)
             return (limit, remaining, limit > 0 ? min(1, Double(remaining) / Double(limit)) : 0)
@@ -163,8 +159,14 @@ public struct PeriodUsageMetric: Equatable, Identifiable {
 
     /// Computed on every access because this public model can be mutated after initialization.
     public var isValid: Bool { validatedValues != nil }
+    public var isOfficialQuotaExpired: Bool {
+        guard serverUsedPercent != nil, let resetTimestamp else { return false }
+        return Double(resetTimestamp) <= Date().timeIntervalSince1970
+    }
+    /// Token amounts exist only for a configured limit, never for an official percentage.
+    public var hasTokenAllowance: Bool { isValid && serverUsedPercent == nil && !isQuotaOnly }
     public var remainingSource: RemainingQuotaSource {
-        if serverUsedPercent != nil { return .official }
+        if serverUsedPercent != nil { return isOfficialQuotaExpired ? .unavailable : .official }
         return requiresOfficialQuota ? .unavailable : .configuredLimit
     }
     public var isRemainingAvailable: Bool { isValid && remainingSource != .unavailable }
@@ -701,6 +703,8 @@ public struct LocalUsageData: Codable, Equatable {
 
     public var providers: [String: CustomProviderUsageJSON]?
     public var detectedProviders: [String]?
+    /// Providers whose last collection skipped input or kept the previous values.
+    public var incompleteProviders: [String]?
     public var source: String?
     public var updatedAt: String?
 
@@ -718,7 +722,8 @@ public struct LocalUsageData: Codable, Equatable {
         providers: [String: CustomProviderUsageJSON]? = nil,
         detectedProviders: [String]? = nil,
         source: String? = nil,
-        updatedAt: String? = nil
+        updatedAt: String? = nil,
+        incompleteProviders: [String]? = nil
     ) {
         self.openaiUsedTokens = openaiUsedTokens
         self.openaiCostUSD = openaiCostUSD
@@ -734,6 +739,7 @@ public struct LocalUsageData: Codable, Equatable {
         self.detectedProviders = detectedProviders
         self.source = source
         self.updatedAt = updatedAt
+        self.incompleteProviders = incompleteProviders
     }
 }
 

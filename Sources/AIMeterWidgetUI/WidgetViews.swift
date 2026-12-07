@@ -233,7 +233,7 @@ struct WidgetRowText {
 
     var usage: String? {
         guard showAmounts, !item.isQuotaOnly else { return nil }
-        return item.isRemainingAvailable
+        return item.isRemainingAvailable && !item.limitDisplay.isEmpty
             ? "\(item.usedDisplay)/\(item.limitDisplay) \(item.unit)"
             : "推定使用量 \(item.usedDisplay) \(item.unit)"
     }
@@ -248,7 +248,7 @@ struct WidgetRowText {
         }
         var parts = [item.name, item.periodLabel, value]
         if let usage {
-            parts.append(item.isRemainingAvailable
+            parts.append(item.isRemainingAvailable && !item.limitDisplay.isEmpty
                 ? "利用量 \(item.usedDisplay)、上限 \(item.limitDisplay) \(item.unit)"
                 : usage)
         }

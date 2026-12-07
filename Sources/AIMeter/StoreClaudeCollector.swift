@@ -35,7 +35,10 @@ enum StoreClaudeCollector {
         var bytes = 0, entries = 0, files = 0
         var used = [Int](repeating: 0, count: 5), cost = 0.0
         var valid = 0, invalid = 0
-        var seenMessageKeys = Set<String>()
+        // Streaming repeats a response with growing usage; keep its latest values.
+        struct Response { let date: Date; let output: Int; let effective: Int; let cost: Double }
+        var responses: [String: Response] = [:]
+        var unkeyed: [Response] = []
         var internalData: Data?
         func check() throws {
             guard !Task.isCancelled else { throw StoreSafeFileTree.Failure.cancelled }
@@ -105,16 +108,22 @@ enum StoreClaudeCollector {
                           let outputValue = usage["output_tokens"], !(outputValue is NSNull),
                           !(usage["cache_read_input_tokens"] is NSNull),
                           let input = try? UsageNumber.count(inputValue), let output = try? UsageNumber.count(outputValue),
-                          let cached = try? UsageNumber.count(usage["cache_read_input_tokens"]) else { invalid += 1; continue }
+                          let cached = try? UsageNumber.count(usage["cache_read_input_tokens"]),
+                          let write = try? UsageNumber.count(usage["cache_creation_input_tokens"]),
+                          let long = try? UsageNumber.count((usage["cache_creation"] as? [String: Any])?["ephemeral_1h_input_tokens"])
+                    else { invalid += 1; continue }
                     valid += 1
-                    // The same response can appear on several lines; count it once.
-                    if let messageID = message?["id"] as? String, let requestID = obj["requestId"] as? String,
-                       !seenMessageKeys.insert(messageID + ":" + requestID).inserted { continue }
-                    let effective = try UsageNumber.sum([input, output, cached / 10])
-                    for i in intervals.indices where date >= now.addingTimeInterval(-intervals[i]) {
-                        used[i] = try UsageNumber.add(used[i], effective)
+                    let response = Response(date: date, output: output,
+                        effective: try UsageNumber.sum([input, output, write, cached / 10]),
+                        cost: LocalUsageCollector.claudeCostUSD(input: input, cacheRead: cached, cacheWrite: write,
+                                                                oneHourWrite: long, output: output))
+                    if let messageID = message?["id"] as? String, let requestID = obj["requestId"] as? String {
+                        let key = messageID + ":" + requestID
+                        if let old = responses[key], (old.output, old.effective) >= (response.output, response.effective) { continue }
+                        responses[key] = response
+                    } else {
+                        unkeyed.append(response)
                     }
-                    if date >= cutoff { cost = try UsageNumber.add(cost, (Double(input) * 3 + Double(cached) * 0.30 + Double(output) * 15) / 1_000_000) }
                 }
             })
             let after = try inspectInternal(logsFD)
@@ -124,6 +133,12 @@ enum StoreClaudeCollector {
             default: throw StoreSafeFileTree.Failure.invalidEntry
             }
         } else { expectedInternal = nil }
+        for response in unkeyed + responses.values {
+            for i in intervals.indices where response.date >= now.addingTimeInterval(-intervals[i]) {
+                used[i] = try UsageNumber.add(used[i], response.effective)
+            }
+            if response.date >= cutoff { cost = try UsageNumber.add(cost, response.cost) }
+        }
 
         // pread preserves the caller's file offset; inspect the opened descriptor
         // before and after reading. The caller must establish the grant itself.
