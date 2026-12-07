@@ -19,6 +19,10 @@ FINGERPRINT = "A" * 40
 TEAM = "ABCDE12345"
 
 
+def passed(commit):
+    return {"commit": commit, "steps": list(release.verification.STEP_NAMES)}
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -180,7 +184,8 @@ class ReleaseTests(unittest.TestCase):
         command.side_effect = self.command
         self.package()
         release.write_json(self.root / "build.json",
-                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40})
+                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40,
+                            "verification": passed("b" * 40)})
         display.return_value = subprocess.CompletedProcess([], 0, "", (
             f"TeamIdentifier={TEAM}\nAuthority=Developer ID Application: Example\n"
             "Timestamp=Oct 20, 2026\nflags=0x10000(runtime)\n"))
@@ -207,7 +212,8 @@ class ReleaseTests(unittest.TestCase):
         command.side_effect = self.command
         self.package()
         release.write_json(self.root / "build.json",
-                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40})
+                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40,
+                            "verification": passed("b" * 40)})
 
         def rejected(*args, **kwargs):
             if "notarytool" in args:
@@ -282,7 +288,8 @@ class ReleaseTests(unittest.TestCase):
         command.side_effect = self.command
         self.package()
         release.write_json(self.root / "build.json",
-                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40})
+                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40,
+                            "verification": passed("b" * 40)})
 
         def rejected(*args, **kwargs):
             if "notarytool" in args:
@@ -303,7 +310,8 @@ class ReleaseTests(unittest.TestCase):
         command.side_effect = self.command
         self.package()
         release.write_json(self.root / "build.json",
-                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40})
+                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40,
+                            "verification": passed("b" * 40)})
 
         def reject_gatekeeper(*args, **kwargs):
             if "notarytool" in args:
@@ -385,6 +393,7 @@ class ReleaseTests(unittest.TestCase):
         metadata = {
             "archive": archive.name, "version": "1.1.1", "build_number": "3",
             "sha256": digest, "team": TEAM, "commit": "b" * 40,
+            "verification": passed("b" * 40),
         }
         if update_channel is not None:
             metadata["update_channel"] = update_channel
@@ -411,7 +420,8 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, "validate_release")
     @patch.object(release, "run")
     def test_unmerged_source_is_never_uploaded(self, command, validation):
-        validation.return_value = {"version": "1.1.1", "commit": "b" * 40}
+        validation.return_value = {"version": "1.1.1", "commit": "b" * 40,
+                                   "verification": passed("b" * 40)}
 
         def reject(*args, **kwargs):
             if "merge-base" in args:
@@ -596,12 +606,42 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, "validate_release")
     @patch.object(release, "run")
     def test_existing_tag_is_not_overwritten(self, command, validation):
-        validation.return_value = {"version": "1.1.1", "commit": "b" * 40}
+        validation.return_value = {"version": "1.1.1", "commit": "b" * 40,
+                                   "verification": passed("b" * 40)}
         command.return_value = json.dumps([{"ref": "refs/tags/v1.1.1"}])
         with self.assertRaisesRegex(ValueError, "already exists"):
             release.publish(self.root, self.notes)
         self.assertFalse(any(call.args[:3] == ("gh", "release", "create")
                              for call in command.call_args_list))
+
+    @patch.object(release, "run")
+    def test_build_requires_a_passing_verification_of_head(self, command):
+        command.side_effect = lambda *args, **kw: "b" * 40 if "rev-parse" in args else ""
+        output = self.root / "candidate"
+        for record in (None, passed("c" * 40), {"commit": "b" * 40, "steps": ["swift-test"]}):
+            with self.subTest(record=record), \
+                    patch.object(release.verification, "load", return_value=record), \
+                    self.assertRaisesRegex(ValueError, "make verify"):
+                release.build(output, "1.1.1", "3")
+        self.assertFalse(output.exists())
+
+    @patch.object(release, "check_identity")
+    @patch.object(release, "run")
+    def test_unverified_candidate_is_never_signed(self, command, identity):
+        release.write_json(self.root / "build.json",
+                           {"version": "1.1.1", "build_number": "3", "commit": "b" * 40})
+        with self.assertRaisesRegex(ValueError, "make verify"):
+            release.notarize(self.root, FINGERPRINT, TEAM, "synthetic-profile")
+        command.assert_not_called()
+
+    @patch.object(release, "validate_release")
+    @patch.object(release, "run")
+    def test_unverified_receipt_is_never_published(self, command, validation):
+        validation.return_value = {"version": "1.1.1", "commit": "b" * 40,
+                                   "verification": passed("c" * 40)}
+        with self.assertRaisesRegex(ValueError, "make verify"):
+            release.publish(self.root, self.notes)
+        command.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -8,14 +8,14 @@
 - [ ] Apple Developer Program が有効で、App Store Connect に提出権限のあるロールでログインできる — 状態：`未確認` / 担当：`ユーザー本人`
 - [ ] 本人確認が完了している — 状態：`未確認` / 担当：`ユーザー本人`
 - [ ] 必要な規約（Apple Developer Program License Agreement 等）に同意済み（無料アプリのため有料契約・税務・銀行は不要） — 状態：`未確認` / 担当：`ユーザー本人`
-- [ ] アプリの登録枠（App ID、Widget ID、App Group、App Store Connect 上のアプリレコード）が確保済み — 状態：`不足`（`Store.xcconfig` が空欄） / 担当：`ユーザー本人`・`開発者`
+- [ ] アプリの登録枠（App ID、Widget ID、App Group、App Store Connect 上のアプリレコード）が確保済み — 状態：`一部済み`（App ID・Widget ID・App Group は登録済み。App Store Connect のアプリレコードは未確認） / 担当：`ユーザー本人`・`開発者`
 - [ ] 2要素認証とアカウントの連絡先メールが現行のものになっている — 状態：`未確認` / 担当：`ユーザー本人`
 
 ## 2. アプリ側の技術要件
 
 - [ ] 提出時期の下限 SDK（Xcode 26 以降）を満たすビルドである — 状態：`済み`（本機 Xcode 27.2 確認済み、実ビルドは未完了） / 担当：`開発者`
 - [ ] 署名が本番配布用（Apple Distribution / Mac App Distribution）で、鍵の保管場所が記録されている — 状態：`不足`（鍵の生成・保管は本人が手順書で実施） / 担当：`ユーザー本人`・`開発者`
-- [ ] `StoreBuildGuard.swift` のガードを外せるだけの Store 用収集・Widget分離・UI接続が完了している — 状態：`不足`（`docs/APP_STORE_SOURCE_AUDIT.md` 参照） / 担当：`開発者`
+- [ ] Store 用収集・Widget分離・UI接続が完了している（`StoreBuildGuard.swift` は PR #26 で解除済み） — 状態：`不足`（Gemini の読み取り先選択、Grok Bot / Windsurf / Cursor の接続） / 担当：`開発者`
 - [ ] 使っていない権限を削除し、残した権限が機能と対応している（App Sandbox 含む） — 状態：`未確認`（候補は `App.entitlements` に記載済み、実検証待ち） / 担当：`開発者`
 - [x] `PrivacyInfo.xcprivacy` が実態（`UserDefaults` / `systemUptime` 等）と一致して同梱されている — 状態：`済み`（`AppStore/Resources/PrivacyInfo.xcprivacy` 作成・ターゲット登録済み。Archive時のPrivacy Reportで最終確認） / 担当：`AIエージェント`・`開発者`
 - [ ] ビルド内に `com.apple.quarantine` 属性が含まれない — 状態：`未確認`（Archive 時に確認） / 担当：`開発者`

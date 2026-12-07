@@ -19,6 +19,9 @@ REPO = Path(__file__).resolve().parent.parent
 _bundle_spec = importlib.util.spec_from_file_location("aimeter_app_bundle", REPO / "scripts/app_bundle.py")
 bundle_tools = importlib.util.module_from_spec(_bundle_spec)
 _bundle_spec.loader.exec_module(bundle_tools)
+_verify_spec = importlib.util.spec_from_file_location("aimeter_verify", REPO / "scripts/verify.py")
+verification = importlib.util.module_from_spec(_verify_spec)
+_verify_spec.loader.exec_module(verification)
 GITHUB_REPO = "TaigaShinohara/AIMeter-public"
 APP_ID = bundle_tools.APP_ID
 WIDGET_ID = bundle_tools.WIDGET_ID
@@ -63,6 +66,13 @@ def widget_contract(source=REPO):
     return bundle_tools.widget_contract(source)
 
 
+def require_verification(commit, record):
+    """Distribution steps accept only a passed local verification of this commit."""
+    if not verification.covers(record, commit):
+        raise ValueError("No passing verification for this commit. "
+                         "Run `make verify` on a clean checkout, then build a new candidate.")
+
+
 def verify_widget_entitlements(app):
     _, expected = widget_contract()
     encoded = run("/usr/bin/codesign", "-d", "--entitlements", ":-", bundles(app)[0])
@@ -103,6 +113,8 @@ def build(output, version, build_number, *, prerelease=False):
     if run("git", "status", "--porcelain", cwd=REPO).strip():
         raise ValueError("Commit the intended changes and use a clean checkout first.")
     commit = run("git", "rev-parse", "HEAD", cwd=REPO).strip()
+    record = verification.load(commit)
+    require_verification(commit, record)
     # New directory only: never overlay stale binaries or an existing release.
     output.mkdir(parents=True, exist_ok=False)
     source = output / "source"
@@ -124,6 +136,7 @@ def build(output, version, build_number, *, prerelease=False):
     write_json(output / "build.json", {
         "version": version, "build_number": build_number, "commit": commit,
         "update_channel": "development" if prerelease else "stable",
+        "verification": record,
         "bundle_manifest": bundle_tools.manifest(output / "AIMeter.app"),
     })
     print("Universal bundle built. NOT ready for distribution: run notarize next.")
@@ -164,6 +177,7 @@ def zip_app(app, archive):
 def notarize(output, identity, team, profile):
     check_identity(identity, team)
     metadata = json.loads((output / "build.json").read_text())
+    require_verification(metadata["commit"], metadata.get("verification"))
     app = output / "AIMeter.app"
     verify_bundle(app, metadata["version"], metadata["build_number"], commit=metadata["commit"],
                   update_channel=metadata.get("update_channel"))
@@ -253,6 +267,7 @@ def validate_release(output):
 
 def publish(output, validation_notes, *, prerelease=False):
     metadata = validate_release(output)
+    require_verification(metadata.get("commit"), metadata.get("verification"))
     expected_channel = "development" if prerelease else "stable"
     # Legacy receipts predate channels and can only describe stable releases.
     if metadata.get("update_channel", "stable") != expected_channel:

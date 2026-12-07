@@ -25,10 +25,15 @@ final class CollectionCapacityTests: XCTestCase {
             try handle.close()
         }
         let destination = home.appendingPathComponent("usage.json")
-        let collected = try await LocalUsageCollector.collectAndSave(targetFileURL: destination, home: home)
+        // This test covers byte budgets, not speed. Keep the default byte limits
+        // but relax the wall-clock deadline, which a loaded machine can exceed
+        // while streaming 320 MiB.
+        var unhurried = BoundedInput.Limits()
+        unhurried.seconds = 600
+        let collected = try await LocalUsageCollector.collectAndSave(targetFileURL: destination, home: home, limits: unhurried)
         XCTAssertEqual(collected.openaiUsedTokens, 48)
         let previous = try Data(contentsOf: destination)
-        var restricted = BoundedInput.Limits()
+        var restricted = unhurried
         restricted.totalBytes = 8 * 1024 * 1024
         do {
             _ = try await LocalUsageCollector.collectAndSave(targetFileURL: destination, home: home, limits: restricted)
