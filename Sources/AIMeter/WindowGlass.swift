@@ -12,9 +12,9 @@ struct WindowGlassBackdrop: View {
         if reduceTransparency {
             Color(nsColor: .windowBackgroundColor)
         } else if #available(macOS 26.0, *) {
-            // A light wash keeps secondary text legible over busy wallpapers.
-            Color(nsColor: .windowBackgroundColor).opacity(0.18)
-                .glassEffect(.clear, in: Rectangle())
+            // Frosted rather than clear: what is behind stays visible as soft
+            // color and shape without competing with the text.
+            Color.clear.glassEffect(.regular, in: Rectangle())
         } else {
             BehindWindowBlur()
         }
