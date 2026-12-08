@@ -202,41 +202,47 @@ public enum ServiceUsageBuilder {
     }
 
     private static func openAI(data: LocalUsageData?, preferences: UsagePreferences) -> ServiceUsage {
+        let defaults = UsagePreferences()
         let all = [
             PeriodUsageMetric(
                 period: .twoHours,
                 usedTokens: max(0, data?.openaiUsedByPeriod?.twoHours ?? 0),
                 limitTokens: preferences.openaiLimit2h,
                 serverUsedPercent: data?.openaiServerUsedPercentByPeriod?.twoHours,
-                resetTimestamp: data?.openaiResetAtByPeriod?.twoHours
+                resetTimestamp: data?.openaiResetAtByPeriod?.twoHours,
+                requiresOfficialQuota: preferences.openaiLimit2h == defaults.openaiLimit2h
             ),
             PeriodUsageMetric(
                 period: .fiveHours,
                 usedTokens: max(0, data?.openaiUsedByPeriod?.fiveHours ?? 0),
                 limitTokens: preferences.openaiLimit5h,
                 serverUsedPercent: data?.openaiServerUsedPercentByPeriod?.fiveHours,
-                resetTimestamp: data?.openaiResetAtByPeriod?.fiveHours
+                resetTimestamp: data?.openaiResetAtByPeriod?.fiveHours,
+                requiresOfficialQuota: preferences.openaiLimit5h == defaults.openaiLimit5h
             ),
             PeriodUsageMetric(
                 period: .daily,
                 usedTokens: max(0, data?.openaiUsedByPeriod?.daily ?? 0),
                 limitTokens: preferences.openaiLimitDaily,
                 serverUsedPercent: data?.openaiServerUsedPercentByPeriod?.daily,
-                resetTimestamp: data?.openaiResetAtByPeriod?.daily
+                resetTimestamp: data?.openaiResetAtByPeriod?.daily,
+                requiresOfficialQuota: preferences.openaiLimitDaily == defaults.openaiLimitDaily
             ),
             PeriodUsageMetric(
                 period: .weekly,
                 usedTokens: max(0, data?.openaiUsedByPeriod?.weekly ?? 0),
                 limitTokens: preferences.openaiLimitWeekly,
                 serverUsedPercent: data?.openaiServerUsedPercentByPeriod?.weekly,
-                resetTimestamp: data?.openaiResetAtByPeriod?.weekly
+                resetTimestamp: data?.openaiResetAtByPeriod?.weekly,
+                requiresOfficialQuota: preferences.openaiLimitWeekly == defaults.openaiLimitWeekly
             ),
             PeriodUsageMetric(
                 period: .monthly,
                 usedTokens: max(0, data?.openaiUsedByPeriod?.monthly ?? data?.openaiUsedTokens ?? 0),
                 limitTokens: preferences.openaiLimitMonthly,
                 serverUsedPercent: data?.openaiServerUsedPercentByPeriod?.monthly,
-                resetTimestamp: data?.openaiResetAtByPeriod?.monthly
+                resetTimestamp: data?.openaiResetAtByPeriod?.monthly,
+                requiresOfficialQuota: preferences.openaiLimitMonthly == defaults.openaiLimitMonthly
             )
         ]
         let filtered = all.filter { $0.period.map { isPeriodEnabled(csv: preferences.openaiEnabledPeriodsCSV, period: $0) } ?? false }
@@ -300,7 +306,7 @@ public enum ServiceUsageBuilder {
                 limitTokens: subscription.limit2h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.twoHours,
                 resetTimestamp: live?.resetAtByPeriod?.twoHours,
-                requiresOfficialQuota: !subscription.hasUsageInput(for: .twoHours, live: live)
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .twoHours, live: live) || !subscription.hasUserLimit(for: .twoHours)
             ),
             PeriodUsageMetric(
                 period: .fiveHours,
@@ -308,7 +314,7 @@ public enum ServiceUsageBuilder {
                 limitTokens: subscription.limit5h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.fiveHours,
                 resetTimestamp: live?.resetAtByPeriod?.fiveHours,
-                requiresOfficialQuota: !subscription.hasUsageInput(for: .fiveHours, live: live)
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .fiveHours, live: live) || !subscription.hasUserLimit(for: .fiveHours)
             ),
             PeriodUsageMetric(
                 period: .daily,
@@ -316,7 +322,7 @@ public enum ServiceUsageBuilder {
                 limitTokens: subscription.limitDaily,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.daily,
                 resetTimestamp: live?.resetAtByPeriod?.daily,
-                requiresOfficialQuota: !subscription.hasUsageInput(for: .daily, live: live)
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .daily, live: live) || !subscription.hasUserLimit(for: .daily)
             ),
             PeriodUsageMetric(
                 period: .weekly,
@@ -324,7 +330,7 @@ public enum ServiceUsageBuilder {
                 limitTokens: subscription.limitWeekly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.weekly,
                 resetTimestamp: live?.resetAtByPeriod?.weekly,
-                requiresOfficialQuota: !subscription.hasUsageInput(for: .weekly, live: live)
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .weekly, live: live) || !subscription.hasUserLimit(for: .weekly)
             ),
             PeriodUsageMetric(
                 period: .monthly,
@@ -332,7 +338,7 @@ public enum ServiceUsageBuilder {
                 limitTokens: subscription.limitMonthly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.monthly,
                 resetTimestamp: live?.resetAtByPeriod?.monthly,
-                requiresOfficialQuota: !subscription.hasUsageInput(for: .monthly, live: live)
+                requiresOfficialQuota: !subscription.hasUsageInput(for: .monthly, live: live) || !subscription.hasUserLimit(for: .monthly)
             )
         ]
         let filtered = all.filter { $0.period.map { subscription.isPeriodEnabled($0) } ?? false }

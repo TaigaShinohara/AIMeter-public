@@ -154,6 +154,10 @@ struct ProviderUsageSection: View {
     var showUsageAmounts: Bool = false
     var iconName: String? = nil
     var serviceID: String = ""
+    var isPartial: Bool = false
+    /// True until this launch has finished its first collection.
+    var isAwaitingFirstCollection: Bool = false
+    var hasPreviousValues: Bool = true
 
     @State private var isShowingDetails: Bool = false
 
@@ -200,22 +204,37 @@ struct ProviderUsageSection: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(spacing: 3) {
-                        ForEach(displayedMetrics) { metric in
-                            PeriodLimitRowView(
-                                metric: metric,
-                                isHighlighted: highlightedPeriod == metric.period && selectedFilter == nil,
-                                unit: unit,
-                                accent: accent,
-                                showUsageAmounts: showUsageAmounts
-                            )
+                    if isAwaitingFirstCollection {
+                        notice(hasPreviousValues ? "前回の値です。集計中…" : "最初の集計中…", color: .secondary)
+                    } else if isPartial {
+                        notice("一部のログを集計できず、値は部分的です", color: .orange)
+                    }
+                    if !isAwaitingFirstCollection || hasPreviousValues {
+                        VStack(spacing: 3) {
+                            ForEach(displayedMetrics) { metric in
+                                PeriodLimitRowView(
+                                    metric: metric,
+                                    isHighlighted: highlightedPeriod == metric.period && selectedFilter == nil,
+                                    unit: unit,
+                                    accent: accent,
+                                    showUsageAmounts: showUsageAmounts
+                                )
+                            }
                         }
+                        .opacity(isAwaitingFirstCollection ? 0.5 : 1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityElement(children: .contain)
         }
+    }
+
+    private func notice(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var providerHeader: some View {
@@ -263,8 +282,8 @@ struct ProviderUsageSection: View {
                 Text("Antigravityが返す利用枠の残り割合です。トークン数や設定上限からの推計ではありません。取得できない枠は未取得とし、リセット予定を過ぎた値は再取得まで表示しません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if serviceID != "openai" && serviceID != "gemini" && metrics.contains(where: \.requiresOfficialQuota) {
-                Text("実測値も手入力した使用量もない期間は未取得です。残り100%とはみなしません。")
+            } else if serviceID != "gemini" && metrics.contains(where: \.requiresOfficialQuota) {
+                Text("上限が初期値のままの期間と、使用量がない期間は、残り％を表示しません。「設定」の「制限」で上限を入力すると目安を表示します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if metrics.contains(where: \.requiresOfficialQuota) {

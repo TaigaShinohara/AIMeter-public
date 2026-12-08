@@ -226,6 +226,8 @@ final class UsageMonitor: ObservableObject {
 
     var settingsObserver: AnyCancellable?
     var hasUsageSnapshot = false
+    @Published var hasFinishedCollection = false
+    var isAwaitingFirstCollection: Bool { isRefreshing && !hasFinishedCollection }
     var widgetUpdatedAt: Date?
     @Published var widgetSharingError: String?
     @Published var temporaryDataCleanupError: String?
@@ -548,6 +550,7 @@ final class UsageMonitor: ObservableObject {
                 lastUpdated = keptDates.min() ?? Date()
                 widgetUpdatedAt = lastUpdated
             }
+            hasFinishedCollection = true
             isRefreshing = false
             publishWidgetSnapshot()
             if refreshAfterPolicyChange {

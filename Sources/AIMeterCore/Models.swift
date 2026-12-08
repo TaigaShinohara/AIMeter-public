@@ -577,6 +577,24 @@ public struct CustomSubscriptionConfig: Codable, Identifiable, Equatable {
         }
     }
 
+    public func limit(for period: LimitPeriod) -> Int {
+        switch period {
+        case .twoHours: return limit2h
+        case .fiveHours: return limit5h
+        case .daily: return limitDaily
+        case .weekly: return limitWeekly
+        case .monthly: return limitMonthly
+        }
+    }
+
+    /// Preset limits are placeholders, not the plan's allowance, so they are
+    /// never turned into a remaining percentage.
+    public func hasUserLimit(for period: LimitPeriod) -> Bool {
+        let base = id.split(separator: "_").first.map(String.init) ?? id
+        guard let preset = Self.preset(forId: base) ?? (base == "custom" ? Self.blankCustom() : nil) else { return true }
+        return limit(for: period) != preset.limit(for: period)
+    }
+
     public static func blankCustom() -> CustomSubscriptionConfig {
         let shortId = String(UUID().uuidString.prefix(6)).lowercased()
         return CustomSubscriptionConfig(

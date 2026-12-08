@@ -292,7 +292,10 @@ struct AIMeterCardView: View {
                     isDetailed: monitor.isDetailedView,
                     showUsageAmounts: monitor.showUsageAmounts,
                     iconName: "brain.head.profile",
-                    serviceID: "openai"
+                    serviceID: "openai",
+                    isPartial: monitor.incompleteProviderIds.contains("openai"),
+                    isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
+                    hasPreviousValues: monitor.hasUsageSnapshot
                 )
             }
 
@@ -308,7 +311,10 @@ struct AIMeterCardView: View {
                     isDetailed: monitor.isDetailedView,
                     showUsageAmounts: monitor.showUsageAmounts,
                     iconName: "sparkle",
-                    serviceID: "gemini"
+                    serviceID: "gemini",
+                    isPartial: monitor.incompleteProviderIds.contains("gemini"),
+                    isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
+                    hasPreviousValues: monitor.hasUsageSnapshot
                 )
             }
 
@@ -335,7 +341,10 @@ struct AIMeterCardView: View {
                     isDetailed: monitor.isDetailedView,
                     showUsageAmounts: monitor.showUsageAmounts,
                     iconName: sub.iconName,
-                    serviceID: sub.id
+                    serviceID: sub.id,
+                    isPartial: monitor.incompleteProviderIds.contains(baseKey),
+                    isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
+                    hasPreviousValues: monitor.hasUsageSnapshot
                 )
             }
         }
