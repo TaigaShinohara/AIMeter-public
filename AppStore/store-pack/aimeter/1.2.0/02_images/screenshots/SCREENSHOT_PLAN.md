@@ -10,9 +10,9 @@
   - 既存の `docs/images/first-launch.png`（696×732 RGBA）をそのまま使わないこと（サイズ・アスペクト比・透過違反）
   - 個人ログ、実際のメールアドレス、APIキー、私的フォルダパスを写り込ませないこと（必ず合成デモデータを使用）
 
-## 撮影構成案（5枚）
-1. `apple-macos-01-menubar-popover.png` — メニューバー＋メインポップオーバー（核の機能：各サービスの残量・使用量一覧とLiquidBall案内）
-2. `apple-macos-02-floating-widget.png` — 浮遊ウィンドウ（詳細展開状態、期間枠 2h/5h/1d/7d/30d の表示）
-3. `apple-macos-03-macos-widgets.png` — macOS デスクトップ上の Widget（小・中・大の3サイズ表示）
-4. `apple-macos-04-first-launch-permission.png` — 初回説明画面とサービスごとのフォルダ選択UI（プライバシー配慮のアピール）
-5. `apple-macos-05-settings-integrations.png` — 設定画面（サービス連携・許可状態・メニューバー表示形式の選択）
+## 現在の掲載画像（2026-12-08 作成、`apple/macos/`、2560x1600 RGB）
+1. `apple-macos-01-remaining.png` — 残量の要点表示
+2. `apple-macos-02-all-periods.png` — 全枠表示と使用量
+3. `apple-macos-03-choose-folders.png` — 読み取り先が未選択の状態
+
+合成ログを読ませたStore構成のビルドの実ウィンドウを、背景と見出しに重ねたものです。撮影時は、読み取り先の事前設定と、チーム署名がないために出るWidget保存の警告の非表示を一時的に加え、コミットしていません。画面を変えたら撮り直してください。メニューバーとmacOS Widgetの画像は含みません。

@@ -10,6 +10,7 @@ struct DesktopMeterView: View {
         AIMeterCardView(monitor: monitor)
             .navigationTitle("AIMeter")
             .windowGlassBackground()
+            .titleLeftOutOfToolbar()
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     MeterRefreshButton(monitor: monitor)
@@ -25,6 +26,19 @@ struct DesktopMeterView: View {
                         .disabled(monitor.requiresCollectionIntroduction)
                 }
             }
+    }
+}
+
+private extension View {
+    /// At the card's width the title pushes the pin and settings buttons into
+    /// the toolbar's overflow menu.
+    @ViewBuilder
+    func titleLeftOutOfToolbar() -> some View {
+        if #available(macOS 15.0, *) {
+            toolbar(removing: .title)
+        } else {
+            self
+        }
     }
 }
 
@@ -139,8 +153,11 @@ struct AIMeterCardView: View {
                             providerSectionsStack
                                 .padding(.trailing, 2)
                         }
+                        // The window sizes itself to its content; without a floor it
+                        // keeps the introduction's height and hides the meters.
+                        .frame(minHeight: isMenuBar ? nil : 260)
                     }
-                    .frame(maxHeight: isMenuBar ? 300 : 420)
+                    .frame(maxHeight: isMenuBar ? 300 : 420, alignment: .top)
                 }
 
                 if let error = monitor.collectionError {
