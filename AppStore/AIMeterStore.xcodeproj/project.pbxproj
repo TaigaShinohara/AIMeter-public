@@ -75,6 +75,7 @@
 		F1B488DC98E700147B79D478 /* AIMeterWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FE699011582263FCF61CCB0 /* AIMeterWidget.swift */; };
 		F2DC351206A9CBA5B0E6B718 /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E423863279622C818FD50814 /* KeychainHelper.swift */; };
 		FC69F63FFAF1A9079AA16C78 /* LiquidGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57EA5648A956FCE7177C84E7 /* LiquidGlass.swift */; };
+		A17E5D0B4C2F48B1A0D3E101 /* WindowGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17E5D0B4C2F48B1A0D3E102 /* WindowGlass.swift */; };
 		FF02D700CC13FF2F85A2F69C /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E35CB1DDF9B1568722E1E293 /* Cocoa.framework */; };
 		FF412DE67EE450F6A75B28D2 /* UsageDisplayModePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D7B80740EBCCF30F669E880 /* UsageDisplayModePicker.swift */; };
 /* End PBXBuildFile section */
@@ -120,6 +121,7 @@
 		497A7F873623D4F29558DD79 /* StoreDisplayState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StoreDisplayState.swift; sourceTree = "<group>"; };
 		53C12E4C9C02BEE1FDE18ACB /* CollectionIntroduction.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CollectionIntroduction.swift; sourceTree = "<group>"; };
 		57EA5648A956FCE7177C84E7 /* LiquidGlass.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiquidGlass.swift; sourceTree = "<group>"; };
+		A17E5D0B4C2F48B1A0D3E102 /* WindowGlass.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WindowGlass.swift; sourceTree = "<group>"; };
 		59CF81022033279C996289EB /* App.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		5EA0A3AD765F42F3B51962A7 /* SettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		60201A65D2B4C6CA5B7797E1 /* ProviderPathPreferences.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProviderPathPreferences.swift; sourceTree = "<group>"; };
@@ -230,6 +232,7 @@
 				E423863279622C818FD50814 /* KeychainHelper.swift */,
 				F02B2C69AFDA7E20F0A3C53A /* LiquidBallArtwork.swift */,
 				57EA5648A956FCE7177C84E7 /* LiquidGlass.swift */,
+				A17E5D0B4C2F48B1A0D3E102 /* WindowGlass.swift */,
 				08FADC08C8F72CABEF8A73D6 /* LocalQuotaTransport.swift */,
 				7F6047F39F97AD344F889A4B /* LocalSocketIdentity.swift */,
 				BF8B43D8A8A7EF2E3D574531 /* LocalUsageCollector.swift */,
@@ -469,6 +472,7 @@
 				F2DC351206A9CBA5B0E6B718 /* KeychainHelper.swift in Sources */,
 				AB1DCB76AAA064D4020F4203 /* LiquidBallArtwork.swift in Sources */,
 				FC69F63FFAF1A9079AA16C78 /* LiquidGlass.swift in Sources */,
+				A17E5D0B4C2F48B1A0D3E101 /* WindowGlass.swift in Sources */,
 				9109578BBCB30E5427D4F640 /* LocalQuotaTransport.swift in Sources */,
 				AAB15BA123E7669AF682C9E3 /* LocalSocketIdentity.swift in Sources */,
 				39BB6A2CE17590513E50C1F3 /* LocalUsageCollector.swift in Sources */,
