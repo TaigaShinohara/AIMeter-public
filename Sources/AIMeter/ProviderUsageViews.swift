@@ -161,7 +161,22 @@ struct ProviderUsageSection: View {
 
     @State private var isShowingDetails: Bool = false
 
+    var hasAvailableRemaining: Bool {
+        // Rows stay hidden until there is something to show on first launch.
+        (!isAwaitingFirstCollection || hasPreviousValues) && displayedMetrics.contains(where: \.isRemainingAvailable)
+    }
+
+    /// Services with a remaining value come first; otherwise the given order is kept.
+    static func availableFirst(_ sections: [ProviderUsageSection]) -> [ProviderUsageSection] {
+        sections.filter(\.hasAvailableRemaining) + sections.filter { !$0.hasAvailableRemaining }
+    }
+
     var displayedMetrics: [PeriodUsageMetric] {
+        let selected = selectedMetrics
+        return selected.filter(\.isRemainingAvailable) + selected.filter { !$0.isRemainingAvailable }
+    }
+
+    private var selectedMetrics: [PeriodUsageMetric] {
         if let filter = selectedFilter {
             return metrics.filter { $0.period == filter }
         }

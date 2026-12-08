@@ -281,74 +281,81 @@ struct AIMeterCardView: View {
             }
             #endif
 
-            if monitor.showOpenAISection {
-                ProviderUsageSection(
-                    title: "OpenAI",
-                    subtitle: monitor.openaiStatus,
-                    usedCostUSD: monitor.openaiCostUSD,
-                    budgetUSD: monitor.openaiBudgetUSD,
-                    metrics: monitor.openaiMetrics,
-                    highlightedPeriod: highlightedMenuBarPeriod,
-                    unit: "tokens",
-                    isDetailed: monitor.isDetailedView,
-                    showUsageAmounts: monitor.showUsageAmounts,
-                    iconName: "brain.head.profile",
-                    serviceID: "openai",
-                    isPartial: monitor.incompleteProviderIds.contains("openai"),
-                    isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
-                    hasPreviousValues: monitor.hasUsageSnapshot
-                )
-            }
-
-            if monitor.showGeminiSection {
-                ProviderUsageSection(
-                    title: "Gemini",
-                    subtitle: monitor.geminiStatus,
-                    usedCostUSD: monitor.geminiCostUSD,
-                    budgetUSD: monitor.geminiBudgetUSD,
-                    metrics: monitor.geminiMetrics,
-                    highlightedPeriod: highlightedMenuBarPeriod,
-                    unit: "tokens",
-                    isDetailed: monitor.isDetailedView,
-                    showUsageAmounts: monitor.showUsageAmounts,
-                    iconName: "sparkle",
-                    serviceID: "gemini",
-                    isPartial: monitor.incompleteProviderIds.contains("gemini"),
-                    isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
-                    hasPreviousValues: monitor.hasUsageSnapshot
-                )
-            }
-
-            if monitor.showAntigravitySection {
-                ProviderUsageSection(
-                    title: "Antigravity", subtitle: monitor.antigravityStatus,
-                    usedCostUSD: 0, budgetUSD: 0, metrics: monitor.antigravityMetrics,
-                    highlightedPeriod: nil, unit: "", isDetailed: monitor.isDetailedView,
-                    showUsageAmounts: false, iconName: "sparkles", serviceID: "antigravity"
-                )
-            }
-
-            ForEach(visibleCustomSubscriptions) { sub in
-                let baseKey = sub.id.split(separator: "_").first.map(String.init) ?? sub.id
-                let liveStatus = monitor.customProviderLiveUsage[sub.id]?.status ?? monitor.customProviderLiveUsage[baseKey]?.status
-                ProviderUsageSection(
-                    title: sub.name,
-                    subtitle: liveStatus ?? sub.statusNote,
-                    usedCostUSD: monitor.effectiveCostUSD(for: sub),
-                    budgetUSD: sub.budgetUSD,
-                    metrics: monitor.metrics(for: sub),
-                    highlightedPeriod: highlightedMenuBarPeriod,
-                    unit: providerUnit(for: sub.id),
-                    isDetailed: monitor.isDetailedView,
-                    showUsageAmounts: monitor.showUsageAmounts,
-                    iconName: sub.iconName,
-                    serviceID: sub.id,
-                    isPartial: monitor.incompleteProviderIds.contains(baseKey),
-                    isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
-                    hasPreviousValues: monitor.hasUsageSnapshot
-                )
-            }
+            ForEach(ProviderUsageSection.availableFirst(providerSections), id: \.serviceID) { $0 }
         }
+    }
+
+    private var providerSections: [ProviderUsageSection] {
+        var sections: [ProviderUsageSection] = []
+
+        if monitor.showOpenAISection {
+            sections.append(ProviderUsageSection(
+                title: "OpenAI",
+                subtitle: monitor.openaiStatus,
+                usedCostUSD: monitor.openaiCostUSD,
+                budgetUSD: monitor.openaiBudgetUSD,
+                metrics: monitor.openaiMetrics,
+                highlightedPeriod: highlightedMenuBarPeriod,
+                unit: "tokens",
+                isDetailed: monitor.isDetailedView,
+                showUsageAmounts: monitor.showUsageAmounts,
+                iconName: "brain.head.profile",
+                serviceID: "openai",
+                isPartial: monitor.incompleteProviderIds.contains("openai"),
+                isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
+                hasPreviousValues: monitor.hasUsageSnapshot
+            ))
+        }
+
+        if monitor.showGeminiSection {
+            sections.append(ProviderUsageSection(
+                title: "Gemini",
+                subtitle: monitor.geminiStatus,
+                usedCostUSD: monitor.geminiCostUSD,
+                budgetUSD: monitor.geminiBudgetUSD,
+                metrics: monitor.geminiMetrics,
+                highlightedPeriod: highlightedMenuBarPeriod,
+                unit: "tokens",
+                isDetailed: monitor.isDetailedView,
+                showUsageAmounts: monitor.showUsageAmounts,
+                iconName: "sparkle",
+                serviceID: "gemini",
+                isPartial: monitor.incompleteProviderIds.contains("gemini"),
+                isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
+                hasPreviousValues: monitor.hasUsageSnapshot
+            ))
+        }
+
+        if monitor.showAntigravitySection {
+            sections.append(ProviderUsageSection(
+                title: "Antigravity", subtitle: monitor.antigravityStatus,
+                usedCostUSD: 0, budgetUSD: 0, metrics: monitor.antigravityMetrics,
+                highlightedPeriod: nil, unit: "", isDetailed: monitor.isDetailedView,
+                showUsageAmounts: false, iconName: "sparkles", serviceID: "antigravity"
+            ))
+        }
+
+        for sub in visibleCustomSubscriptions {
+            let baseKey = sub.id.split(separator: "_").first.map(String.init) ?? sub.id
+            let liveStatus = monitor.customProviderLiveUsage[sub.id]?.status ?? monitor.customProviderLiveUsage[baseKey]?.status
+            sections.append(ProviderUsageSection(
+                title: sub.name,
+                subtitle: liveStatus ?? sub.statusNote,
+                usedCostUSD: monitor.effectiveCostUSD(for: sub),
+                budgetUSD: sub.budgetUSD,
+                metrics: monitor.metrics(for: sub),
+                highlightedPeriod: highlightedMenuBarPeriod,
+                unit: providerUnit(for: sub.id),
+                isDetailed: monitor.isDetailedView,
+                showUsageAmounts: monitor.showUsageAmounts,
+                iconName: sub.iconName,
+                serviceID: sub.id,
+                isPartial: monitor.incompleteProviderIds.contains(baseKey),
+                isAwaitingFirstCollection: monitor.isAwaitingFirstCollection,
+                hasPreviousValues: monitor.hasUsageSnapshot
+            ))
+        }
+        return sections
     }
 }
 
