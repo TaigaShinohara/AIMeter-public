@@ -7,41 +7,47 @@ extension UsageMonitor {
         // No value is not zero usage.
         guard storeBoard.hasUsage("openai") || openAIAPIResult != nil || openaiServerPct != nil else { return [] }
         #endif
+        let defaults = UsagePreferences()
         let all = [
             PeriodUsageMetric(
                 period: .twoHours,
                 usedTokens: openaiUsed2h,
                 limitTokens: openaiTokenLimit2h,
                 serverUsedPercent: openaiServerPct?.twoHours,
-                resetTimestamp: openaiResetAt?.twoHours
+                resetTimestamp: openaiResetAt?.twoHours,
+                requiresOfficialQuota: openaiTokenLimit2h == defaults.openaiLimit2h
             ),
             PeriodUsageMetric(
                 period: .fiveHours,
                 usedTokens: openaiUsed5h,
                 limitTokens: openaiTokenLimit5h,
                 serverUsedPercent: openaiServerPct?.fiveHours,
-                resetTimestamp: openaiResetAt?.fiveHours
+                resetTimestamp: openaiResetAt?.fiveHours,
+                requiresOfficialQuota: openaiTokenLimit5h == defaults.openaiLimit5h
             ),
             PeriodUsageMetric(
                 period: .daily,
                 usedTokens: openaiUsedDaily,
                 limitTokens: openaiTokenLimitDaily,
                 serverUsedPercent: openaiServerPct?.daily,
-                resetTimestamp: openaiResetAt?.daily
+                resetTimestamp: openaiResetAt?.daily,
+                requiresOfficialQuota: openaiTokenLimitDaily == defaults.openaiLimitDaily
             ),
             PeriodUsageMetric(
                 period: .weekly,
                 usedTokens: openaiUsedWeekly,
                 limitTokens: openaiTokenLimitWeekly,
                 serverUsedPercent: openaiServerPct?.weekly,
-                resetTimestamp: openaiResetAt?.weekly
+                resetTimestamp: openaiResetAt?.weekly,
+                requiresOfficialQuota: openaiTokenLimitWeekly == defaults.openaiLimitWeekly
             ),
             PeriodUsageMetric(
                 period: .monthly,
                 usedTokens: openaiUsedTokens,
                 limitTokens: openaiTokenLimit,
                 serverUsedPercent: openaiServerPct?.monthly,
-                resetTimestamp: openaiResetAt?.monthly
+                resetTimestamp: openaiResetAt?.monthly,
+                requiresOfficialQuota: openaiTokenLimit == defaults.openaiLimitMonthly
             )
         ]
         let filtered = all.filter { $0.period.map { isBuiltInPeriodEnabled(csv: openaiEnabledPeriodsCSV, period: $0) } ?? false }
@@ -83,7 +89,7 @@ extension UsageMonitor {
                 limitTokens: sub.limit2h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.twoHours,
                 resetTimestamp: live?.resetAtByPeriod?.twoHours,
-                requiresOfficialQuota: !sub.hasUsageInput(for: .twoHours, live: live)
+                requiresOfficialQuota: !sub.hasUsageInput(for: .twoHours, live: live) || !sub.hasUserLimit(for: .twoHours)
             ),
             PeriodUsageMetric(
                 period: .fiveHours,
@@ -91,7 +97,7 @@ extension UsageMonitor {
                 limitTokens: sub.limit5h,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.fiveHours,
                 resetTimestamp: live?.resetAtByPeriod?.fiveHours,
-                requiresOfficialQuota: !sub.hasUsageInput(for: .fiveHours, live: live)
+                requiresOfficialQuota: !sub.hasUsageInput(for: .fiveHours, live: live) || !sub.hasUserLimit(for: .fiveHours)
             ),
             PeriodUsageMetric(
                 period: .daily,
@@ -99,7 +105,7 @@ extension UsageMonitor {
                 limitTokens: sub.limitDaily,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.daily,
                 resetTimestamp: live?.resetAtByPeriod?.daily,
-                requiresOfficialQuota: !sub.hasUsageInput(for: .daily, live: live)
+                requiresOfficialQuota: !sub.hasUsageInput(for: .daily, live: live) || !sub.hasUserLimit(for: .daily)
             ),
             PeriodUsageMetric(
                 period: .weekly,
@@ -107,7 +113,7 @@ extension UsageMonitor {
                 limitTokens: sub.limitWeekly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.weekly,
                 resetTimestamp: live?.resetAtByPeriod?.weekly,
-                requiresOfficialQuota: !sub.hasUsageInput(for: .weekly, live: live)
+                requiresOfficialQuota: !sub.hasUsageInput(for: .weekly, live: live) || !sub.hasUserLimit(for: .weekly)
             ),
             PeriodUsageMetric(
                 period: .monthly,
@@ -115,7 +121,7 @@ extension UsageMonitor {
                 limitTokens: sub.limitMonthly,
                 serverUsedPercent: live?.serverUsedPercentByPeriod?.monthly,
                 resetTimestamp: live?.resetAtByPeriod?.monthly,
-                requiresOfficialQuota: !sub.hasUsageInput(for: .monthly, live: live)
+                requiresOfficialQuota: !sub.hasUsageInput(for: .monthly, live: live) || !sub.hasUserLimit(for: .monthly)
             )
         ]
         let filtered = all.filter { $0.period.map { sub.isPeriodEnabled($0) } ?? false }

@@ -255,7 +255,9 @@ final class AIMeterCLITests: XCTestCase {
         XCTAssertEqual(serviceFrames.map { $0["period"] as? String }, ["5h", "7d"])
         let fiveHours = try XCTUnwrap(serviceFrames.first(where: { $0["period"] as? String == "5h" }))
         XCTAssertEqual((fiveHours["used_tokens"] as? NSNumber)?.intValue, 100_000)
-        XCTAssertEqual((fiveHours["remaining_percent"] as? NSNumber)?.intValue, 93)
+        // The fixture keeps the preset limits, which are not the plan's allowance.
+        XCTAssertEqual(fiveHours["remaining_source"] as? String, "unavailable")
+        XCTAssertTrue(fiveHours["remaining_percent"] is NSNull)
     }
 
     func testGetUnknownServiceIsNotFound() throws {

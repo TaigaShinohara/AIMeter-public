@@ -853,6 +853,9 @@ private struct LimitsSettingsView: View {
             }
 
             SettingsSection("トークン上限値") {
+                Text("初期値は仮の値です。残り％は、ご自身の上限に変更した期間だけ表示します。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 if monitor.isBuiltInPeriodEnabled(csv: monitor.openaiEnabledPeriodsCSV, period: .twoHours) {
                     limitRow(label: "2時間上限", value: $monitor.openaiTokenLimit2h, unit: "tokens")
                 }
@@ -909,6 +912,9 @@ private struct LimitsSettingsView: View {
             }
 
             SettingsSection("上限値 (\(unit))") {
+                Text("初期値は仮の値です。残り％は、ご自身の上限に変更した期間だけ表示します。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 if currentSub.isPeriodEnabled(.twoHours) {
                     limitRow(label: "2時間上限", value: $monitor.customSubscriptions[subIndex].limit2h, unit: unit)
                 }

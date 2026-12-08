@@ -87,6 +87,7 @@ final class StateAndDisplayRegressionTests: XCTestCase {
         subscription.manualUsedDaily = 0
         subscription.manualUsedWeekly = 0
         subscription.manualUsedMonthly = 0
+        subscription.limitWeekly = 100
         let host = monitor()
         XCTAssertTrue(host.metrics(for: subscription).allSatisfy { !$0.isRemainingAvailable })
         subscription.manualUsedWeekly = 1
