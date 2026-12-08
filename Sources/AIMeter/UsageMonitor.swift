@@ -262,6 +262,8 @@ final class UsageMonitor: ObservableObject {
     /// Published on every refresh, including runs without a usage value, so
     /// views can explain each service instead of falling back to a number.
     @Published var storeBoard = StoreRunBoard()
+    /// Set by the main screen; the settings window opens that service's sources.
+    @Published var requestedSourceServiceID: String?
     #endif
 
     init(defaults: UserDefaults = .standard, startMonitoring: Bool = true,
@@ -387,7 +389,11 @@ final class UsageMonitor: ObservableObject {
         sanitizeSettings()
         restoreLocalSnapshot()
         observeWidgetSettings()
+        // The Store build keeps no usage file to restore, so publishing now
+        // would replace the widget's last values with an empty state.
+        #if !AIMETER_APP_STORE
         publishWidgetSnapshot()
+        #endif
 
         Task {
             await refresh()
@@ -453,6 +459,10 @@ final class UsageMonitor: ObservableObject {
             let suffix = String(UUID().uuidString.prefix(4)).lowercased()
             newSub.id = "\(newSub.id)_\(suffix)"
         }
+        #if AIMETER_APP_STORE
+        // These services have only reference values, which the menu bar cannot show.
+        newSub.showInMenuBar = false
+        #endif
         newSub.sanitize()
         customSubscriptions.append(newSub)
     }
@@ -538,7 +548,8 @@ final class UsageMonitor: ObservableObject {
             #if AIMETER_APP_STORE
             // Without any value there is no reading to date. Another service's
             // error does not stop dating the values this run did read.
-            let datable = hasUsageSnapshot && !storeBoard.hasStaleValue
+            // Reference values are a reading too, even without a period total.
+            let datable = (hasUsageSnapshot || storeBoard.hasReferences) && !storeBoard.hasStaleValue
                 && (collectionError == nil || collectionError == storeBoard.errorMessage)
             #else
             let datable = collectionError == nil

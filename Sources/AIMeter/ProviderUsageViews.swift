@@ -302,12 +302,18 @@ struct ProviderUsageSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if metrics.contains(where: \.requiresOfficialQuota) {
+                #if AIMETER_APP_STORE
+                Text("公式残量は未取得です。ローカルログの使用量を、公式の残り％に換算していません。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                #else
                 Text("公式残量は未取得です。ローカルログやGCPの使用量を、公式の残り％に換算していません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("推定使用量には、キャッシュの重み付けや本文の文字数からの推計が含まれます。契約の消費量・残量とは一致しません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                #endif
             } else if metrics.contains(where: { $0.remainingSource == .configuredLimit }) {
                 Text("『約』の残り％は設定した上限から算出した目安です。サービスから取得した公式残量ではありません。")
                     .font(.caption)

@@ -374,7 +374,7 @@ private struct WidgetEmptyContent: View {
             Text(hasData ? "表示するサービスがありません" : "データ未取得")
                 .font(.system(size: 12, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(hasData ? "AIMeterの設定でサービスを有効にしてください" : "AIMeterを開いて更新してください")
+            Text(hasData ? "AIMeterの設定でサービスを有効にしてください" : "AIMeterを開いて確認してください")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

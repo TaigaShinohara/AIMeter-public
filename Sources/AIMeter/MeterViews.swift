@@ -270,14 +270,21 @@ struct AIMeterCardView: View {
         .controlSize(.small)
     }
 
+    #if AIMETER_APP_STORE
+    private func openSources(_ serviceID: String) {
+        monitor.requestedSourceServiceID = serviceID
+        openSettingsWindow(openWindow: openWindow)
+    }
+    #endif
+
     @ViewBuilder
     private var providerSectionsStack: some View {
         VStack(alignment: .leading, spacing: 6) {
             #if AIMETER_APP_STORE
-            if monitor.showOpenAISection { StoreStatusCard(monitor: monitor, serviceID: "openai", title: "OpenAI") }
-            if monitor.showGeminiSection { StoreStatusCard(monitor: monitor, serviceID: "gemini", title: "Gemini") }
+            if monitor.showOpenAISection { StoreStatusCard(monitor: monitor, serviceID: "openai", title: "OpenAI", chooseSource: { openSources("openai") }) }
+            if monitor.showGeminiSection { StoreStatusCard(monitor: monitor, serviceID: "gemini", title: "Gemini", chooseSource: { openSources("gemini") }) }
             ForEach(visibleCustomSubscriptions) { sub in
-                StoreStatusCard(monitor: monitor, serviceID: sub.id, title: sub.name)
+                StoreStatusCard(monitor: monitor, serviceID: sub.id, title: sub.name, chooseSource: { openSources(sub.id) })
             }
             #endif
 
@@ -365,14 +372,20 @@ struct StoreStatusCard: View {
     @ObservedObject var monitor: UsageMonitor
     let serviceID: String
     var title: String?
+    /// Shown by the main screen to lead to the source selection.
+    var chooseSource: (() -> Void)?
+    /// The settings screen confirms a successful read; the meters speak for themselves.
+    var confirmsSuccess = false
 
     private var baseID: String { LocalUsageCollector.baseProviderID(serviceID) }
 
     var body: some View {
         let report = monitor.storeBoard.reports[baseID]
         let connected = StoreSourceCatalog.connectedService(id: baseID) != nil
-        let message = connected ? (report.map(\.message) ?? "まだ読み取っていません。")
+        let problem = connected ? (report.map(\.message) ?? "まだ読み取っていません。")
             : "Mac App Store版はこのサービスの収集に対応していません。"
+        let message = problem ?? (confirmsSuccess ? "読み取りました。" : nil)
+        let needsSource = report?.state == .notSelected || report?.state == .needsReselection
         let references = report?.references ?? []
         if message != nil || !references.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
@@ -383,12 +396,16 @@ struct StoreStatusCard: View {
                 } else if !references.isEmpty {
                     Text("参考値は「一般 → トークン量・利用回数を表示」をオンにすると表示します。")
                 }
+                if needsSource, let chooseSource {
+                    Button("読み取り先を選ぶ…", action: chooseSource)
+                        .controlSize(.small)
+                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
         }
     }
 }

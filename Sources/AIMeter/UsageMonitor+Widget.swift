@@ -43,6 +43,13 @@ extension UsageMonitor {
         for sub in customSubscriptions where sub.isEnabled {
             services.append(.init(id: sub.id, name: sub.name, metrics: metrics(for: sub)))
         }
+        #if AIMETER_APP_STORE
+        if !services.isEmpty && !isRefreshing {
+            if !hasUsageSnapshot, let guidance = storeBoard.guidance { return guidance }
+            // A service without a source has no periods to call unconfirmed.
+            if hasUsageSnapshot { services.removeAll { $0.metrics.isEmpty } }
+        }
+        #endif
         return .resolve(services: services, hasData: hasUsageSnapshot, updatedAt: widgetUpdatedAt,
                         isRefreshing: isRefreshing, updateFailed: collectionError != nil || apiFailed, now: date)
     }

@@ -365,36 +365,6 @@ public struct AIMeterWidgetSnapshot: Equatable, Codable {
 
     /// Sample values are reserved for WidgetKit's placeholder and gallery preview.
     public static func placeholder() -> AIMeterWidgetSnapshot {
-        let claude = WidgetServiceItem(
-            id: "claude",
-            name: "Anthropic Claude",
-            shortName: "Cld",
-            iconName: "brain.head.profile",
-            remainingPercent: 32,
-            remainingRatio: 0.32,
-            usedTokens: 1_020_000,
-            limitTokens: 1_500_000,
-            usedDisplay: "1.0M",
-            limitDisplay: "1.5M",
-            unit: "tokens",
-            bottleneckPeriod: .fiveHours,
-            resetText: "あと1時間20分"
-        )
-        let cursor = WidgetServiceItem(
-            id: "cursor",
-            name: "Cursor",
-            shortName: "Cur",
-            iconName: "terminal.fill",
-            remainingPercent: 68,
-            remainingRatio: 0.68,
-            usedTokens: 16,
-            limitTokens: 50,
-            usedDisplay: "16",
-            limitDisplay: "50",
-            unit: "req",
-            bottleneckPeriod: .daily,
-            resetText: nil
-        )
         let codex = WidgetServiceItem(
             id: "openai",
             name: "OpenAI Codex",
@@ -408,13 +378,13 @@ public struct AIMeterWidgetSnapshot: Equatable, Codable {
             limitDisplay: "40M",
             unit: "tokens",
             bottleneckPeriod: .fiveHours,
-            resetText: nil
+            resetText: "あと1時間20分"
         )
 
         return AIMeterWidgetSnapshot(
-            mostCriticalService: claude,
-            topServices: [claude, cursor, codex],
-            allServices: [claude, cursor, codex],
+            mostCriticalService: codex,
+            topServices: [codex],
+            allServices: [codex],
             totalCostUSD: 14.50,
             updatedAt: Date(),
             hasData: true

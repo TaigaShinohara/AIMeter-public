@@ -23,7 +23,7 @@ final class StoreScopedDirectoryTests: XCTestCase {
     private static let syntheticDirectoryIdentity = StoreSelectionIdentity(
         fileResourceIdentifier: Data("synthetic-file-id".utf8),
         volumeIdentifier: Data("synthetic-volume-id".utf8),
-        device: 42, inode: 1001, kind: .directory)
+        volumeUUID: "uuid", device: 42, inode: 1001, kind: .directory)
 
     private func bookmarks(url: URL, start: @escaping (URL) -> Bool,
                            stop: @escaping (URL) -> Void,
@@ -188,26 +188,25 @@ final class StoreScopedDirectoryTests: XCTestCase {
         XCTAssertTrue(stopped)
     }
 
-    func testInodeReuseWithDifferentFileIdentifierIsRejected() async throws {
+    func testSameInodeOnAnotherVolumeIsRejected() async throws {
         let selected = root.appendingPathComponent("selected", isDirectory: true)
         try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: true)
         let recorded = try XCTUnwrap(StoreSelectionIdentity.capture(url: selected))
         let store = try bookmarks(url: selected, start: { _ in true }, stop: { _ in })
         XCTAssertEqual(store.identity(sourceID: "codex"), recorded)
-        // The entity behind the path now reports the recorded device and
-        // inode (a reused inode) but a different file resource identifier:
-        // the recorded target is gone even though the numbers line up.
+        // The path now leads to another volume that reports the same device and
+        // inode numbers: the recorded target is not there.
         var operations = StoreScopedDirectory.Operations.live
         operations.captureIdentity = { _ in
-            StoreSelectionIdentity(fileResourceIdentifier: Data("different-entity".utf8),
+            StoreSelectionIdentity(fileResourceIdentifier: recorded.fileResourceIdentifier,
                                    volumeIdentifier: recorded.volumeIdentifier,
-                                   device: recorded.device, inode: recorded.inode,
+                                   volumeUUID: "another-volume", device: recorded.device, inode: recorded.inode,
                                    kind: .directory)
         }
         do {
             _ = try await StoreScopedDirectory(bookmarks: store, operations: operations)
-                .withRoot(sourceID: "codex") { _ in XCTFail("Reused inode"); return 0 }
-            XCTFail("Expected inode reuse rejection")
+                .withRoot(sourceID: "codex") { _ in XCTFail("Other volume"); return 0 }
+            XCTFail("Expected volume rejection")
         } catch { XCTAssertEqual(error as? StoreScopedDirectory.Failure, .changed) }
     }
 
@@ -251,7 +250,7 @@ final class StoreScopedDirectoryTests: XCTestCase {
         let store = try bookmarks(url: selected, start: { _ in true }, stop: { _ in })
         let fileIdentity = StoreSelectionIdentity(
             fileResourceIdentifier: Data("synthetic-file-id".utf8), volumeIdentifier: nil,
-            device: 42, inode: 2002, kind: .file)
+            volumeUUID: "uuid", device: 42, inode: 2002, kind: .file)
         var opened = false
         var operations = StoreScopedDirectory.Operations.live
         operations.openDirectory = { _ in opened = true; throw StoreScopedDirectory.Failure.openFailed }

@@ -183,9 +183,14 @@ extension UsageMonitor {
             recordUsageUpdate()
         } catch {
             guard !(error is CancellationError), (try? checkOpenAI(permit)) != nil else { return }
-            openaiAPIError = openAIAPIResult == nil
-                ? "OpenAI APIを取得できず、このMacのログの値を表示しています"
-                : "OpenAI APIを取得できず、前回の取得値を表示しています"
+            #if AIMETER_APP_STORE
+            let hasLocalValue = storeBoard.hasUsage("openai")
+            #else
+            let hasLocalValue = true
+            #endif
+            openaiAPIError = openAIAPIResult != nil ? "OpenAI APIを取得できず、前回の取得値を表示しています"
+                : hasLocalValue ? "OpenAI APIを取得できず、このMacのログの値を表示しています"
+                : "OpenAI APIを取得できません。キーを確認してください"
         }
     }
 

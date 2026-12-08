@@ -63,30 +63,43 @@ final class StoreSelectionIdentityTests: XCTestCase {
     func testMatchesRequiresEveryRecordedComponent() {
         let identity = StoreSelectionIdentity(
             fileResourceIdentifier: Data("file".utf8), volumeIdentifier: Data("volume".utf8),
-            device: 42, inode: 1001, kind: .directory)
+            volumeUUID: "uuid", device: 42, inode: 1001, kind: .directory)
         XCTAssertTrue(identity.matches(identity))
         XCTAssertFalse(identity.matches(nil))
-        // Same device and inode (a reused inode) but a different entity.
-        XCTAssertFalse(identity.matches(StoreSelectionIdentity(
-            fileResourceIdentifier: Data("other".utf8), volumeIdentifier: Data("volume".utf8),
-            device: 42, inode: 1001, kind: .directory)))
+        // The same inode and kind on another volume is a different target.
+        var other = identity
+        other.volumeUUID = "other"
+        XCTAssertFalse(identity.matches(other))
+        other.volumeUUID = nil
+        XCTAssertFalse(identity.matches(other))
+        XCTAssertFalse(other.matches(other))
         XCTAssertFalse(identity.matches(StoreSelectionIdentity(
             fileResourceIdentifier: Data("file".utf8), volumeIdentifier: Data("volume".utf8),
-            device: 42, inode: 1002, kind: .directory)))
+            volumeUUID: "uuid", device: 42, inode: 1002, kind: .directory)))
         XCTAssertFalse(identity.matches(StoreSelectionIdentity(
             fileResourceIdentifier: Data("file".utf8), volumeIdentifier: Data("volume".utf8),
-            device: 42, inode: 1001, kind: .file)))
+            volumeUUID: "uuid", device: 42, inode: 1001, kind: .file)))
     }
 
-    func testMatchesDescriptorComparesDeviceInodeAndFileID() {
+    /// Apple keeps neither the opaque identifiers nor the device number across
+    /// restarts, so a restarted Mac must not ask for the folder again.
+    func testMatchesIgnoresValuesThatChangeAcrossRestarts() {
+        let recorded = StoreSelectionIdentity(
+            fileResourceIdentifier: Data("before".utf8), volumeIdentifier: Data("before".utf8),
+            volumeUUID: "uuid", device: 42, inode: 1001, kind: .directory)
+        XCTAssertTrue(recorded.matches(StoreSelectionIdentity(
+            fileResourceIdentifier: Data("after".utf8), volumeIdentifier: Data("after".utf8),
+            volumeUUID: "uuid", device: 43, inode: 1001, kind: .directory)))
+    }
+
+    func testMatchesDescriptorComparesInodeAndFileID() {
         let identity = StoreSelectionIdentity(
             fileResourceIdentifier: Data("file".utf8), volumeIdentifier: nil,
             device: 42, inode: 1001, kind: .file)
-        XCTAssertTrue(identity.matchesDescriptor(device: 42, inode: 1001, fileID: 1001))
-        XCTAssertFalse(identity.matchesDescriptor(device: 43, inode: 1001, fileID: 1001))
-        XCTAssertFalse(identity.matchesDescriptor(device: 42, inode: 1002, fileID: 1002))
+        XCTAssertTrue(identity.matchesDescriptor(inode: 1001, fileID: 1001))
+        XCTAssertFalse(identity.matchesDescriptor(inode: 1002, fileID: 1002))
         // The descriptor's own file ID disagrees even though fstat agrees.
-        XCTAssertFalse(identity.matchesDescriptor(device: 42, inode: 1001, fileID: 1002))
+        XCTAssertFalse(identity.matchesDescriptor(inode: 1001, fileID: 1002))
     }
 
     func testDescriptorFileIDMatchesRecordedInode() throws {
@@ -99,8 +112,7 @@ final class StoreSelectionIdentityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fd, 0)
         defer { Darwin.close(fd) }
         XCTAssertEqual(StoreSelectionIdentity.descriptorFileID(fd), identity.inode)
-        XCTAssertTrue(identity.matchesDescriptor(device: identity.device,
-                                                 inode: identity.inode,
+        XCTAssertTrue(identity.matchesDescriptor(inode: identity.inode,
                                                  fileID: try XCTUnwrap(StoreSelectionIdentity.descriptorFileID(fd))))
     }
 }
