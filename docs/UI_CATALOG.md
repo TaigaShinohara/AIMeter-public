@@ -11,7 +11,7 @@
 | `LiquidBallArtwork` | アプリの生命感と親しみを添える球体キャラクター | `Sources/AIMeter/LiquidBallArtwork.swift` | 使用中 |
 | `LiquidGlassSurface` | OS標準およびmacOS 26+のネイティブガラス面を提供する | `Sources/AIMeter/LiquidGlass.swift` | 使用中 |
 | `UsageDisplayModePicker` | 要点表示／全枠表示を切り替える | `Sources/AIMeter/UsageDisplayModePicker.swift` | 使用中 |
-| `ServiceUsageGroupBox`（`GroupBox`） | サービス別の利用状況とゲージをまとめて表示する | `Sources/AIMeter/AIMeterApp.swift` | 使用中 |
+| `ServiceUsageGroupBox`（`GroupBox`） | サービス別の利用状況とゲージをまとめて表示する | `Sources/AIMeter/ProviderUsageViews.swift` | 使用中 |
 | `SettingsForm` | 設定画面の標準Grouped Form基盤 | `Sources/AIMeter/SettingsStyle.swift` | 使用中 |
 | `SettingsSection` | 設定項目を意味のまとまりで区切る標準Section | `Sources/AIMeter/SettingsStyle.swift` | 使用中 |
 | `SettingsLabeledContent` | 設定のラベルと値・コントロールを標準配置する | `Sources/AIMeter/SettingsStyle.swift` | 使用中 |
