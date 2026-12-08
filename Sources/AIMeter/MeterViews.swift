@@ -9,6 +9,7 @@ struct DesktopMeterView: View {
     var body: some View {
         AIMeterCardView(monitor: monitor)
             .navigationTitle("AIMeter")
+            .windowGlassBackground()
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     MeterRefreshButton(monitor: monitor)
