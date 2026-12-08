@@ -3,8 +3,11 @@ import AppKit
 
 // MARK: - Full-window glass for the desktop meter
 
-/// One glass sheet behind the whole window, title bar included, so the desktop
-/// stays visible through it.
+/// One translucent sheet behind the whole window, title bar included, so the
+/// desktop stays visible through it.
+///
+/// Deliberately no `glassEffect` here: a window-sized glass layer can end up
+/// refracting the title bar and toolbar, making the header unreadable.
 struct WindowGlassBackdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
@@ -12,19 +15,15 @@ struct WindowGlassBackdrop: View {
     var body: some View {
         if reduceTransparency {
             Color(nsColor: .windowBackgroundColor)
-        } else if #available(macOS 26.0, *) {
-            // The system behind-window blur softens what shows through; clear
-            // glass on top keeps the Liquid Glass finish without adding opacity.
+        } else {
             ZStack {
                 BehindWindowBlur()
                 // In dark mode the blur turns milky over bright content; a dark
                 // tint removes the haze.
-                Color.clear.glassEffect(
-                    .clear.tint(colorScheme == .dark ? Color.black.opacity(0.35) : nil),
-                    in: Rectangle())
+                if colorScheme == .dark {
+                    Color.black.opacity(0.3)
+                }
             }
-        } else {
-            BehindWindowBlur()
         }
     }
 }
