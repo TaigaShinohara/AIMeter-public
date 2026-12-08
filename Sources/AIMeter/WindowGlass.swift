@@ -7,6 +7,7 @@ import AppKit
 /// stays visible through it.
 struct WindowGlassBackdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if reduceTransparency {
@@ -16,7 +17,11 @@ struct WindowGlassBackdrop: View {
             // glass on top keeps the Liquid Glass finish without adding opacity.
             ZStack {
                 BehindWindowBlur()
-                Color.clear.glassEffect(.clear, in: Rectangle())
+                // In dark mode the blur turns milky over bright content; a dark
+                // tint removes the haze.
+                Color.clear.glassEffect(
+                    .clear.tint(colorScheme == .dark ? Color.black.opacity(0.35) : nil),
+                    in: Rectangle())
             }
         } else {
             BehindWindowBlur()
