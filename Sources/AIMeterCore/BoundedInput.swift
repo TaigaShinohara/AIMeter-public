@@ -5,10 +5,11 @@ import Darwin
 /// Limits are injectable so tests exercise the boundary with tiny synthetic data.
 public final class BoundedInput {
     public struct Limits {
-        public var fileBytes = 128 * 1024 * 1024
+        /// Logs are streamed line by line, so long histories need room but not memory.
+        public var fileBytes = 1024 * 1024 * 1024
         public var jsonBytes = 8 * 1024 * 1024
         public var lineBytes = 1024 * 1024
-        public var totalBytes = 1024 * 1024 * 1024
+        public var totalBytes = 4 * 1024 * 1024 * 1024
         public var entries = 100_000
         public var files = 5_000
         public var seconds: TimeInterval = 60
