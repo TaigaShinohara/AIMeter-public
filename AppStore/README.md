@@ -24,4 +24,4 @@ Team ID 以外の5つの識別子の条件に反する値や空欄があると�
 
 本体と Widget のビルド条件には `AIMETER_APP_STORE` を指定しています。ローカル Swift Package の `AIMeterCore` へは Xcode のビルド設定が伝播しないため、`Package.swift` がマニフェスト評価時の環境変数 `AIMETER_APP_STORE=1` を検出した場合に限り、同じ define を `AIMeterCore` へ追加します（直接配布ビルドでは未設定のため挙動は変わりません）。この経路は実際の Xcode ビルドで意図どおり働くことを確認済みです。本体と Widget はそれぞれ起動時に Store の配布設定を必須として検証します。
 
-未検証・残件は次のとおりです：Xcode Archive と App Store Connect への提出（手順書04、提出確定は本人の承認ゲート）、実環境での Widget 表示、OpenAI Keychain のダミー保存確認、Tests/StoreSandboxQA ハーネスによる範囲外アクセスの検証。登録・審査提出・公開は承認ゲートなしに進めません。
+2026-12-08 に署名付き Release Archive の成功を確認しました。未検証・残件は次のとおりです：配布用署名での書き出しと App Store Connect への提出（手順書04、提出確定は本人の承認ゲート）、実環境での Widget 表示、実際のフォルダ選択パネルと再起動後の復元、OpenAI Keychain のダミー保存確認、Tests/StoreSandboxQA ハーネスによる範囲外アクセスの検証、Intel Mac と macOS 14。登録・審査提出・公開は承認ゲートなしに進めません。
