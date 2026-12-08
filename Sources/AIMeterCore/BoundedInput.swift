@@ -5,10 +5,11 @@ import Darwin
 /// Limits are injectable so tests exercise the boundary with tiny synthetic data.
 public final class BoundedInput {
     public struct Limits {
-        public var fileBytes = 128 * 1024 * 1024
+        /// Logs are streamed line by line, so long histories need room but not memory.
+        public var fileBytes = 1024 * 1024 * 1024
         public var jsonBytes = 8 * 1024 * 1024
         public var lineBytes = 1024 * 1024
-        public var totalBytes = 1024 * 1024 * 1024
+        public var totalBytes = 4 * 1024 * 1024 * 1024
         public var entries = 100_000
         public var files = 5_000
         public var seconds: TimeInterval = 60
@@ -371,20 +372,24 @@ public final class BoundedInput {
             oversized = false
         }
 
-        while true {
-            let chunk = try read(handle, consumed: &consumed, maximum: limits.fileBytes)
-            if chunk.isEmpty { break }
-            var start = chunk.startIndex
-            while let end = Self.newline(in: chunk, from: start) {
-                try consume(chunk[start..<end])
-                position.offset += lineLength + 1
-                remember(chunk[end...end])
-                position.tail = recent
-                try deliver(terminated: true)
-                start = end + 1
-            }
-            if start < chunk.endIndex {
-                try consume(chunk[start...])
+        // Drain per chunk: otherwise chunks and parsed JSON pile up for the whole scan.
+        var more = true
+        while more {
+            try autoreleasepool {
+                let chunk = try read(handle, consumed: &consumed, maximum: limits.fileBytes)
+                if chunk.isEmpty { more = false; return }
+                var start = chunk.startIndex
+                while let end = Self.newline(in: chunk, from: start) {
+                    try consume(chunk[start..<end])
+                    position.offset += lineLength + 1
+                    remember(chunk[end...end])
+                    position.tail = recent
+                    try deliver(terminated: true)
+                    start = end + 1
+                }
+                if start < chunk.endIndex {
+                    try consume(chunk[start...])
+                }
             }
         }
         if lineLength > 0 { try deliver(terminated: false) }
