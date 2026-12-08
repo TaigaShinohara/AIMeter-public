@@ -43,14 +43,15 @@ private struct BehindWindowBlur: NSViewRepresentable {
 }
 
 extension View {
+    /// Not `containerBackground(for: .window)`: in this app it was composited
+    /// above the title bar and hid the traffic lights, title and toolbar.
     @ViewBuilder
     func windowGlassBackground() -> some View {
+        let content = background(WindowGlassBackdrop().ignoresSafeArea())
         if #available(macOS 15.0, *) {
-            containerBackground(for: .window) { WindowGlassBackdrop() }
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         } else {
-            background(WindowGlassBackdrop().ignoresSafeArea())
-                .toolbarBackground(.hidden, for: .windowToolbar)
+            content.toolbarBackground(.hidden, for: .windowToolbar)
         }
     }
 }
