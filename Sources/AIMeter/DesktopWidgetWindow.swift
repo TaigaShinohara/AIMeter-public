@@ -76,6 +76,7 @@ struct DesktopWidgetWindowAccessor: NSViewRepresentable {
     }
 
     static func configure(window: NSWindow, allowBackgroundDrag: Bool, isPinned: Bool) {
+        makeWindowSeeThrough(window)
         window.level = isPinned ? .floating : .normal
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = allowBackgroundDrag

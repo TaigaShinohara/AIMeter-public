@@ -64,31 +64,6 @@ extension View {
     func liquidGlassGroup() -> some View { modifier(LiquidGlassGrouping()) }
 }
 
-// MARK: - Native Visual Effect View (Dynamic Wallpaper & Behind-Window Blur)
-struct VisualEffectBlur: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .popover
-    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-    var state: NSVisualEffectView.State = .active
-    var isEmphasized: Bool = false
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = state
-        view.isEmphasized = isEmphasized
-        view.wantsLayer = true
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-        nsView.state = state
-        nsView.isEmphasized = isEmphasized
-    }
-}
-
 // MARK: - Provider Semantic Accent & Icon Helpers (Calm macOS System Palette)
 func providerAccentColor(for identifier: String) -> Color {
     let lower = identifier.lowercased()
@@ -129,76 +104,6 @@ func providerIconName(for titleOrId: String, fallback: String = "cpu") -> String
         return "sparkles"
     }
     return fallback
-}
-
-// MARK: - Window backdrop beneath the native glass surfaces
-struct LiquidGlassBackground: View {
-    var cornerRadius: CGFloat = 18
-    var material: NSVisualEffectView.Material = .popover
-    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        ZStack {
-            if reduceTransparency {
-                shape.fill(Color(nsColor: .windowBackgroundColor))
-            } else {
-                // Bring the desktop into the window using AppKit's public material.
-                // The cards and controls above this backdrop own the Liquid Glass;
-                // a second full-window glass layer would obscure their refraction.
-                VisualEffectBlur(
-                    material: material,
-                    blendingMode: blendingMode,
-                    state: .active,
-                    isEmphasized: false
-                )
-                .clipShape(shape)
-
-                if #unavailable(macOS 26.0) {
-                    shape
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    colorScheme == .dark
-                                        ? Color.white.opacity(0.055)
-                                        : Color.white.opacity(0.42),
-                                    colorScheme == .dark
-                                        ? Color.white.opacity(0.015)
-                                        : Color.white.opacity(0.18)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                }
-            }
-
-            if colorSchemeContrast == .increased {
-                shape.strokeBorder(Color.primary, lineWidth: 1)
-            } else if reduceTransparency {
-                shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.65)
-            } else if #unavailable(macOS 26.0) {
-                // Subtle hairline specular rim.
-                shape
-                    .strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: colorScheme == .dark ? Color.white.opacity(0.32) : Color.white.opacity(0.75), location: 0.0),
-                                .init(color: colorScheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.35), location: 0.5),
-                                .init(color: colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.45), location: 1.0)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.65
-                    )
-            }
-        }
-    }
 }
 
 // MARK: - Native Liquid Glass Card

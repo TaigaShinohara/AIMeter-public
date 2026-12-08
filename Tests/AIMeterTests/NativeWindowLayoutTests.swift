@@ -45,7 +45,6 @@ final class NativeWindowLayoutTests: XCTestCase {
         let frame = window.frame
         let contentLayoutRect = window.contentLayoutRect
         let styleMask = window.styleMask
-        let background = try XCTUnwrap(window.backgroundColor)
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
             .compactMap { window.standardWindowButton($0) }
         XCTAssertEqual(buttons.count, 3)
@@ -60,8 +59,8 @@ final class NativeWindowLayoutTests: XCTestCase {
             XCTAssertEqual(window.styleMask, styleMask, "Pin changes must not add full-size content or replace native chrome")
             XCTAssertEqual(window.frame, frame)
             XCTAssertEqual(window.contentLayoutRect, contentLayoutRect)
-            XCTAssertTrue(window.backgroundColor?.isEqual(background) == true)
-            XCTAssertTrue(window.isOpaque)
+            XCTAssertEqual(window.backgroundColor, .clear)
+            XCTAssertFalse(window.isOpaque, "The desktop must show through the glass backdrop")
             XCTAssertEqual(window.titleVisibility, .visible)
             XCTAssertFalse(window.titlebarAppearsTransparent)
             XCTAssertEqual(window.titlebarSeparatorStyle, .line)
