@@ -30,6 +30,8 @@ private struct BehindWindowBlur: NSViewRepresentable {
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
+        // Below 1 a little of the sharp desktop mixes in, easing the blur.
+        view.alphaValue = 0.8
         return view
     }
 
