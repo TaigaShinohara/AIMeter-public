@@ -12,10 +12,12 @@ struct WindowGlassBackdrop: View {
         if reduceTransparency {
             Color(nsColor: .windowBackgroundColor)
         } else if #available(macOS 26.0, *) {
-            // Clear glass for see-through; the wash sets how much of the
-            // desktop competes with the text.
-            Color(nsColor: .windowBackgroundColor).opacity(0.45)
-                .glassEffect(.clear, in: Rectangle())
+            // The system behind-window blur softens what shows through; clear
+            // glass on top keeps the Liquid Glass finish without adding opacity.
+            ZStack {
+                BehindWindowBlur()
+                Color.clear.glassEffect(.clear, in: Rectangle())
+            }
         } else {
             BehindWindowBlur()
         }
