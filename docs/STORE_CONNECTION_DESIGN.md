@@ -2,7 +2,7 @@
 
 この文書は、Mac App Store版の試作収集（`Store*Collector` 群）を本体UIへ接続できるかを判断するための設計記録です。安全条件の正本は [入力経路の調査](APP_STORE_SOURCE_AUDIT.md) であり、この文書はその条件を置き換えません。ここに書く案はいずれも未実装・未実証であり、実署名Sandboxでの動作、Appleの審査適合性を示すものではありません。接続可否の最終判断は、後述の実証手順を終えた結果に基づいて別途行います。
 
-現状、本体側の収集入口（`AIMeterApp.swift` の `runLocalCollectorScript()`）はStoreビルドでは `StoreCollectionUnavailable.notConnected` を返し、試作収集はUI・保存・Widgetのいずれにも接続されていません。この文書は、その状態を変える前に必要な設計と実証を整理します。
+現状、本体側の収集入口（`UsageMonitor+LocalCollection.swift` の `runLocalCollectorScript()`）はStoreビルドでは `StoreCollectionUnavailable.notConnected` を返し、試作収集はUI・保存・Widgetのいずれにも接続されていません。この文書は、その状態を変える前に必要な設計と実証を整理します。
 
 ## 監査が挙げた未実証点の整理
 
