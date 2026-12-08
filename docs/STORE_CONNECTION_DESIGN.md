@@ -4,6 +4,8 @@
 
 現状（2026-12-08）、Storeビルドの収集は `UsageMonitor+LocalCollection.swift` の `collectStoreLogs()` から本体UIに接続されています（`runLocalCollectorScript()` は直接配布版だけでコンパイルされます）。以下はこの接続より前に書いた設計記録で、本文の「未接続」「未実装」は当時の状態です。実署名Sandboxでの実証は、引き続き未実施です。
 
+2026-12-08の変更：再起動後の照合は、永続するボリュームUUID・inode・種別で行います。`fileResourceIdentifier`・`volumeIdentifier`・`st_dev` はAppleが再起動をまたぐ安定を保証しないため、記録だけにしました。staleなbookmarkはアクセス時に更新し、同じ照合を通します。以下の案のうちこれと異なる記述は当時のものです。
+
 ## 監査が挙げた未実証点の整理
 
 監査の「実施前の確認」から、接続の判断に直接関わるものを抜き出します。

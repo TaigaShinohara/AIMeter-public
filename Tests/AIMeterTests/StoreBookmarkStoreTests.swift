@@ -130,15 +130,16 @@ final class StoreBookmarkStoreTests: XCTestCase {
         XCTAssertEqual(store.selectionStatus(sourceID: "codex"), .unselected)
         try store.save(url, sourceID: "codex")
         XCTAssertEqual(store.selectionStatus(sourceID: "codex"), .saved(url))
+        // A stale bookmark is renewed on access, not sent back to the user.
         stale = true
-        XCTAssertEqual(store.selectionStatus(sourceID: "codex"), .needsReselection)
+        XCTAssertEqual(store.selectionStatus(sourceID: "codex"), .saved(url))
         XCTAssertEqual(startCount, 0)
     }
 
     static let syntheticIdentity = StoreSelectionIdentity(
         fileResourceIdentifier: Data("synthetic-file-id".utf8),
         volumeIdentifier: Data("synthetic-volume-id".utf8),
-        device: 42, inode: 1001, kind: .directory)
+        volumeUUID: "uuid", device: 42, inode: 1001, kind: .directory)
 
     private func identityOperations(capture: @escaping (URL) -> StoreSelectionIdentity?)
         -> StoreBookmarkStore.Operations {
@@ -243,7 +244,7 @@ final class StoreBookmarkStoreTests: XCTestCase {
         let url = URL(fileURLWithPath: "/synthetic/settings.json")
         let fileIdentity = StoreSelectionIdentity(
             fileResourceIdentifier: Data("synthetic-file-id".utf8),
-            volumeIdentifier: nil, device: 42, inode: 2002, kind: .file)
+            volumeIdentifier: nil, volumeUUID: "uuid", device: 42, inode: 2002, kind: .file)
         let store = StoreBookmarkStore(defaults: defaults,
                                        operations: identityOperations { _ in fileIdentity })
         try store.save(url, sourceID: "claude.settings")

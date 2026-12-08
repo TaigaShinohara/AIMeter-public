@@ -23,10 +23,6 @@ struct StoreSourcePickerView: View {
                 .font(.headline)
             Text("利用状況を集計するため、読み取る場所を選びます。後で設定することもできます。")
                 .fixedSize(horizontal: false, vertical: true)
-            Text("保存した選択を表示します。場所を読み取れるか、利用データを取得できるかは確認していません。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             DisclosureGroup("隠しフォルダを選ぶには") {
                 Text("選択画面で Command + Shift + . を押すと表示できます。")
                     .font(.caption)
@@ -93,7 +89,7 @@ struct StoreSourcePickerView: View {
         Task { @MainActor in
             do {
                 try await performChange(id, operation)
-                notices[id] = "選択を更新しました。読み取りは未確認です。"
+                notices[id] = "選択を更新しました。"
             } catch {
                 notices[id] = "選択の変更を完了できませんでした。保存状態を確認してください。"
             }
@@ -112,7 +108,7 @@ struct StoreSourcePickerView: View {
         switch status {
         case .none: return "保存した選択を確認中です。"
         case .some(.unselected): return "保存した選択はありません。"
-        case .some(.saved(let url)): return "保存した選択：\(url.path)（読み取りは未確認）"
+        case .some(.saved(let url)): return "保存した選択：\(url.path)"
         case .some(.needsReselection): return "保存した選択を確認できません。再選択してください。"
         }
     }

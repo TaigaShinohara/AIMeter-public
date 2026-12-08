@@ -19,5 +19,5 @@ target_stores:
 default_language: "ja"
 supported_languages:
   - "ja"
-updated_at: "2026-11-16"
+updated_at: "2026-12-08"
 pack_owner: "store_listing_pack"

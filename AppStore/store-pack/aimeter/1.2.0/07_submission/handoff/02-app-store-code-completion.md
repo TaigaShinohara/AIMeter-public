@@ -12,7 +12,7 @@
 
 ## 手順
 1. `make verify` を実行する。
-2. 収集の接続範囲を確認する。実装上、読み取り先を扱うのは Codex / Claude / Copilot / Gemini（chats）で、設定画面から選べることを1件ずつ確かめる（2026-12-07 時点のコードでは、組み込みの「Google Gemini」の画面に読み取り先の選択がなく、未解決）。Grok Bot / Windsurf / Cursor は未接続。
+2. 設定画面で Codex / Claude / Copilot / Gemini の読み取り先をフォルダ選択パネルから選べることを確かめる。Grok Bot / Windsurf / Cursor は Store 版で読み取らない。
 3. 実署名済みビルドを起動し、ログがない空状態（審査環境の想定）と合成データでの動作、WidgetKit（小・中・大）の更新を確認する。
 4. Archive 時に Xcode の Privacy Report を確認する。
 

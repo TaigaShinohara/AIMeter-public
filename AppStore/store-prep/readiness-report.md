@@ -9,17 +9,19 @@
 
 ## 1. 総合判定と根拠
 
-2026-12-07 にリポジトリの状態へ合わせて更新しました（公式要件の表は 2026-11-16 の確認のままです）。
+2026-12-08 にリポジトリと検証結果へ合わせて更新しました。
 
-- **Mac App Store 判定：直せば提出可能**（一部項目は **未確認**）
-- 解消済み：ビルドガードの解除（PR #26）、識別子の確定と登録、`PrivacyInfo.xcprivacy` の同梱、`LSApplicationCategoryType`、`AppStore/Resources/AppIcon.icns`。
+- **Mac App Store 判定：直せば提出可能**（残りは本人のアカウント操作と、実機でしか確かめられない項目。一部は **未確認**）
+- 確認済み：
+  - `make verify`（Python・Swift のテスト、Store 構成の署名なしビルド）が合格。
+  - 署名付きの Release Archive が成功。universal（x86_64 + arm64）、署名検証、本体と Widget の entitlements、両者の `PrivacyInfo.xcprivacy`、quarantine 属性なし、dSYM を確認。
+  - ad-hoc 署名の Store ビルド（検証用の識別子、Sandbox、合成データ）で、初回説明、空状態、Codex / Gemini の収集、再起動後の読み取り先の復元を確認。
+  - スクリーンショット 3 枚（2560×1600、透過なし、合成データ）と、公開プライバシーポリシー・サポート URL の応答（HTTP 200）。
 - 残り：
-  1. 組み込みの「Google Gemini」の設定画面に Store 版の読み取り先選択がない（コード確認）。Grok Bot / Windsurf / Cursor の収集は未接続。
-  2. 実環境の Widget 表示などの実機検証（`AppStore/README.md` の残件）。
-  3. 16:10・RGB・透過なしのスクリーンショットが未撮影。
-  4. Xcode Archive とアップロードが未実施。公開URLの疎通は未確認。
-
----
+  1. 配布用証明書での書き出しとアップロード（未実施）。
+  2. チーム署名ビルドでの実際の Widget 表示と、App Group 経由の表示情報の共有（ad-hoc ビルドでは保存失敗の表示が出た。署名の違いによると推定、未確認）。
+  3. 実際のフォルダ選択パネルでの選択、Mac 再起動・外付けボリュームでの復元、OpenAI Keychain、Intel Mac・macOS 14。
+  4. App Store Connect のアプリレコード、規約、申告の入力（本人）。
 
 ## 2. アプリ実態の確定結果
 
@@ -45,7 +47,7 @@
 | Privacy Manifest | `PrivacyInfo.xcprivacy` をアプリ本体に同梱必須。Required Reason API（`UserDefaults`: `CA92.1`、`systemUptime`: `35F9.1` 等）の理由コードとデータ収集有無を宣言する。欠落時は `ITMS-91053` 等の警告・差し戻し対象。 | Apple Privacy manifest files (`developer.apple.com` 検索確認、2026-11-16) |
 | Quarantine 属性禁止 | TestFlight / Mac App Store 提出バイナリ内の全ファイルに `com.apple.quarantine` 拡張属性が残っているとアップロードがブロックされる。 | Apple Developer Documentation (`developer.apple.com` 検索確認、2026-11-16) |
 | スクリーンショット | 1〜10枚、16:10（`1280x800`, `1440x900`, `2560x1600`, `2880x1800`）、PNG または JPEG、RGB、**透過（アルファチャンネル）なし**、72dpi推奨。 | App Store Connect Screenshot Specifications (`developer.apple.com` 検索確認、2026-11-16) |
-| テキスト上限 | 名前 30文字、サブタイトル 30文字、プロモーション文 170文字、説明 4,000文字、キーワード 100文字（カンマ区切り合計）、新機能 4,000文字。 | `store_listing_pack/references/copy-specs.md`（2026-11-16照合） |
+| テキスト上限 | 名前 30文字、サブタイトル 30文字、プロモーション文 170文字、説明 4,000文字、キーワード 100バイト（カンマ区切り合計、2026-12-08 再確認）、新機能 4,000文字。 | `store_listing_pack/references/copy-specs.md`（2026-11-16照合） |
 
 ---
 
@@ -53,8 +55,8 @@
 
 | 重要度 | 該当パターン | 本案件の実態と対策 |
 | --- | --- | --- |
-| **提出前に必須で直す** | **2.1 未完成の機能** | 選べない読み取り先や未接続のサービスが、使えるように見えないことを実機で確認する。 |
-| **提出前に必須で直す** | **2.3 スクリーンショット・URL不備** | 16:10・透過なしRGBの実画面を撮影し、公開URLがブラウザで開けることを確認する。 |
+| **提出前に確認する** | **2.1 未完成の機能** | 実署名ビルドで Widget が表示されることを確認する。Grok Bot / Windsurf / Cursor は Store 版で読み取らない。 |
+| 対応済み | **2.3 スクリーンショット・URL不備** | 16:10・透過なしの画像を 3 枚用意し、公開 URL の応答を確認した。 |
 | **提出はできるが落ちる確率が高い** | **4.2 最小機能・審査環境での動作** | ログがないMacでも起動・設定・空状態が破綻しないことを実機で確認し、`review-notes.md` と一致させる。 |
 | **審査員の質問で止まる恐れがある** | **2.3 他社商標・非公式ツール表記** | 非公式ツールであることと機能範囲を正確に記述する。 |
 | 該当なし（確認済み） | 3.1 課金 / アカウント削除 / 広告 | 無料・課金なし・アカウント作成なし・広告なし。 |
@@ -64,8 +66,9 @@
 ## 5. 未確認の範囲
 
 - Apple Developer Program の有効性・規約同意など、本人のアカウント状態。
-- 実署名ビルドでの実環境の Widget 表示、OpenAI Keychain の保存、範囲外アクセスの検証。
-- 公開URL（プライバシーポリシー・サポートページ）の本番公開状態。
+- 配布用署名での書き出し、アップロード、App Store Connect 側の処理と画面の照合。
+- チーム署名ビルドでの Widget 表示、OpenAI Keychain の保存、`Tests/StoreSandboxQA` による範囲外アクセスの検証。
+- 実際のフォルダ選択パネル、再起動・外付けボリュームでの復元（単体テストのみ）、Intel Mac・macOS 14。
 
 ---
 

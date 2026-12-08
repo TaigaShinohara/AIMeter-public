@@ -94,7 +94,7 @@ final class StoreScopedFileTests: XCTestCase {
         let store = try bookmarks(url: file)
         let directoryIdentity = StoreSelectionIdentity(
             fileResourceIdentifier: Data("synthetic-file-id".utf8), volumeIdentifier: nil,
-            device: 42, inode: 1001, kind: .directory)
+            volumeUUID: "uuid", device: 42, inode: 1001, kind: .directory)
         var opened = false
         var operations = StoreScopedFile.Operations.live
         operations.openFile = { _ in opened = true; throw StoreScopedFile.Failure.openFailed }
@@ -117,7 +117,7 @@ final class StoreScopedFileTests: XCTestCase {
         // what rejects the selection.
         let fileIdentity = StoreSelectionIdentity(
             fileResourceIdentifier: Data("synthetic-file-id".utf8), volumeIdentifier: nil,
-            device: 42, inode: 2002, kind: .file)
+            volumeUUID: "uuid", device: 42, inode: 2002, kind: .file)
         let store = try bookmarks(url: link, captureIdentity: { _ in fileIdentity })
         do {
             _ = try await StoreScopedFile(bookmarks: store).withFile(sourceID: "claude.settings") { _ in

@@ -1,27 +1,22 @@
-# パック状態（2026-12-07 更新）
+# パック状態（2026-12-08 更新）
 
-**総合状態：未完成（テキスト・申告材料・アイコン正本は揃ったが、実画面スクリーンショット・Archive・公開URLの疎通確認が不足）**
+**総合状態：素材は揃った。提出には配布用署名での書き出し・アップロードと、実機の Widget 確認、本人のアカウント操作が残る。**
 
 ## 揃ったもの
-- `00_manifest.yaml`（確定済み基本情報・連絡先。本体・Widget の Bundle ID と App Group を記載）
-- `01_copy/master-copy.md` および `01_copy/by-store/apple.md`（Mac App Store 文字数制限内の文案）
-- `02_images/icon/app-icon-2048.png`（2048×2048 RGBA PNG正本）、`app-icon-1024-rgb.png`（1024×1024 RGB PNG）
-- `02_images/screenshots/SCREENSHOT_PLAN.md`（5枚構成・16:10 RGB透過なし撮影計画）
-- `03_legal/privacy-policy.md`（Mac App Store版正本下書き）、`support.md`、`licenses.md`
-- `04_declarations/` 一式（`data-map.yaml`, `privacy-answers.md`, `permission-justifications.md`, `age-rating-answers.md`, `pricing-and-iap.md`）
-- `05_build/build-pointer.md`（ビルド参照。Archive は未実施）
-- `06_review/review-notes.md`、`demo-account.ref.md`
+- `00_manifest.yaml`（基本情報・連絡先・公開 URL）
+- `01_copy/`（Mac App Store の上限内の文案。キーワードは 100 バイト以内）
+- `02_images/icon/`、`02_images/screenshots/apple/macos/`（3 枚、2560×1600、透過なし、合成データ）
+- `03_legal/`、`04_declarations/`、`06_review/`
+- `05_build/build-pointer.md`（署名付き Archive の確認結果）
 
 ## 不足（提出前に必須）
-- `02_images/screenshots/apple/macos/*.png`：Mac App Store 規格（16:10：`2560x1600` 等、RGB、透過なし）の実画面スクリーンショット 1〜10枚
-- 手元の `AppStore/Configuration/Store.local.xcconfig`（Team ID を含む7項目。Git管理外）
-- 公開プライバシーポリシーURLの本番公開とブラウザ疎通確認（`privacy_policy_url`）
-- Xcode Archive とアップロードの記録（`05_build/build-pointer.md`）
+- 配布用証明書での書き出しとアップロード
+- チーム署名ビルドでの Widget 表示の確認
 
 ## 未確認
-- App Store Connect 上のアプリレコード作成・カテゴリ最終選択・輸出コンプライアンス回答の画面照合
-- 公開サポートURL / プライバシーポリシーURLの本番アクセス確認
+- App Store Connect のアプリレコード・カテゴリ・輸出コンプライアンスの画面照合
+- メニューバーと Widget の画像（今回の 3 枚には含まない）
 
 ## 提出に使ってはいけない素材
-- `docs/images/first-launch.png`（696×732 RGBA PNG のため、Mac App Store の 16:10 寸法・透過なし要件に不適合）
-- GitHub直接配布版の `README.md` / `DISTRIBUTION_GUIDE.md` にある「App Sandbox 制限なし」「自動アップデート」前提の説明文
+- `docs/images/first-launch.png`（寸法と透過が要件に不適合）
+- GitHub 直接配布版の `README.md` / `DISTRIBUTION_GUIDE.md` にある「App Sandbox 制限なし」「自動アップデート」前提の説明文

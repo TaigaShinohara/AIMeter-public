@@ -7,6 +7,8 @@ final class LaunchAtLoginManager: ObservableObject {
     static let shared = LaunchAtLoginManager()
 
     @Published var isEnabled: Bool = false
+    /// Shown under the toggle when the system did not apply the change.
+    @Published var notice: String?
 
     init() {
         refresh()
@@ -31,8 +33,10 @@ final class LaunchAtLoginManager: ObservableObject {
                     }
                 }
                 isEnabled = (SMAppService.mainApp.status == .enabled)
+                notice = SMAppService.mainApp.status == .requiresApproval
+                    ? "システム設定の「一般 → ログイン項目」で許可してください。" : nil
             } catch {
-                print("[AIMeter] Failed to update Launch at Login.")
+                notice = "設定を変更できませんでした。システム設定の「一般 → ログイン項目」を確認してください。"
                 refresh()
             }
         }

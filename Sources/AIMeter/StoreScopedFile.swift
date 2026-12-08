@@ -86,8 +86,7 @@ struct StoreScopedFile {
             let fileID = try operations.descriptorFileID(fd)
             guard actual.st_mode & S_IFMT == S_IFREG,
                   actual.st_dev == expected.st_dev, actual.st_ino == expected.st_ino,
-                  identity.matchesDescriptor(device: Int64(actual.st_dev),
-                                             inode: UInt64(actual.st_ino),
+                  identity.matchesDescriptor(inode: UInt64(actual.st_ino),
                                              fileID: fileID) else {
                 throw Failure.changed
             }

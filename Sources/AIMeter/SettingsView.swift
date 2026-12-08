@@ -65,7 +65,20 @@ struct SettingsView: View {
             }
         }
         .frame(minWidth: 860, minHeight: 560)
+        #if AIMETER_APP_STORE
+        .onAppear { showRequestedSources() }
+        .onChange(of: monitor.requestedSourceServiceID) { showRequestedSources() }
+        #endif
     }
+
+    #if AIMETER_APP_STORE
+    private func showRequestedSources() {
+        guard let serviceID = monitor.requestedSourceServiceID else { return }
+        selectedServiceId = serviceID
+        selectedTab = .services
+        monitor.requestedSourceServiceID = nil
+    }
+    #endif
 }
 
 // MARK: - General Settings Tab
@@ -81,6 +94,9 @@ private struct GeneralSettingsView: View {
                     set: { launchAtLogin.setEnabled($0) }
                 ))
                 .help("Macの起動・ログイン時にAIMeterを自動的に起動します")
+                if let notice = launchAtLogin.notice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                }
 
                 SettingsToggle("アプリ起動時にデスクトップウィジェットを表示", isOn: $monitor.autoShowWidgetOnLaunch)
                     .help("アプリ起動時にデスクトップウィジェットを自動で表示します")
@@ -498,7 +514,7 @@ private struct ServicesSettingsView: View {
                 )
                 .id(service.id)
             }
-            StoreStatusCard(monitor: monitor, serviceID: serviceID)
+            StoreStatusCard(monitor: monitor, serviceID: serviceID, confirmsSuccess: true)
         }
     }
     #endif
@@ -593,7 +609,11 @@ private struct ServicesSettingsView: View {
                         }
                         Button("キャンセル", role: .cancel) {}
                     } message: {
+                        #if AIMETER_APP_STORE
+                        Text("このアプリがKeychainに保存したOpenAIキーを削除します。再び利用するにはキーの入力と保存が必要です。")
+                        #else
                         Text("Keychainと旧設定に保存されたOpenAIキーを削除します。再び利用するにはキーの入力と保存が必要です。")
+                        #endif
                     }
                 }
                 if monitor.openaiCredentialMaintenanceStatus != .unverified {
@@ -615,7 +635,11 @@ private struct ServicesSettingsView: View {
     private var geminiDetailForm: some View {
         SettingsForm {
             SettingsSection("表示設定") {
+                #if AIMETER_APP_STORE
+                SettingsToggle("サービスを有効にする（収集・表示）", isOn: $monitor.showGeminiSection)
+                #else
                 SettingsToggle("サービスを有効にする（収集・表示・クラウド同期）", isOn: $monitor.showGeminiSection)
+                #endif
                 SettingsToggle("メニューバーに表示する", isOn: $monitor.showGeminiInMenuBar)
                     .disabled(!monitor.showGeminiSection)
             }
@@ -880,7 +904,9 @@ private struct LimitsSettingsView: View {
     private var geminiLimitsForm: some View {
         SettingsForm {
             SettingsSection("公式残量") {
-                Text("Geminiの公式残量は未取得です。ローカルログやGCPの使用量から公式の残り％は計算しません。推定使用量は一般設定から表示できます。")
+                Text(Self.isStoreBuild
+                     ? "Geminiの公式残量は未取得です。ローカルログの使用量から公式の残り％は計算しません。使用量は一般設定から表示できます。"
+                     : "Geminiの公式残量は未取得です。ローカルログやGCPの使用量から公式の残り％は計算しません。推定使用量は一般設定から表示できます。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

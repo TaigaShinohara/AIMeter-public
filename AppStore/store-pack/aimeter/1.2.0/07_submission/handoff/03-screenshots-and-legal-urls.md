@@ -7,6 +7,9 @@
   2. `validate_pack.py <pack_dir> --expect apple=macos:2560x1600`（または採用した 16:10 寸法）が `RESULT: OK` で通ること（透過なしRGB確認含む）。
   3. `00_manifest.yaml` の `privacy_policy_url` と `support_url` が本番公開され、ブラウザで HTTP 200 で閲覧できること。
 
+## 現在の状態（2026-12-08）
+画像 3 枚の配置と公開 URL の応答確認は完了した。以下は撮り直すときの手順。
+
 ## 前提
 - `handoff/02-app-store-code-completion.md` により、Store版アプリが起動して実画面を確認できる状態であること。
 - 撮影計画：`02_images/screenshots/SCREENSHOT_PLAN.md`

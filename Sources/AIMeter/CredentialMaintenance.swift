@@ -57,7 +57,11 @@ enum CredentialMaintenance {
             case .migrationCompleted:
                 return "旧キーをKeychainへ移行し、旧設定を除去しました。"
             case .deletionCompleted:
+                #if AIMETER_APP_STORE
+                return "この端末のKeychainからキーを削除しました。"
+                #else
                 return "この端末のKeychainと旧設定からキーを削除しました。"
+                #endif
             case .readFailed:
                 return "Keychainを確認できませんでした。ロック・アクセス許可を確認して再試行してください。旧設定は残しています。"
             case .invalidSavedKey:
@@ -73,7 +77,11 @@ enum CredentialMaintenance {
             case .legacyRemovalPending:
                 return "Keychainの操作は完了しましたが、旧設定の除去を確認できませんでした。完了していないため、もう一度操作してください。"
             case .legacyRemovalConfirmed:
+                #if AIMETER_APP_STORE
+                return "保存済みキーの状態を確認しました。"
+                #else
                 return "旧設定の除去を確認しました。"
+                #endif
             }
         }
     }

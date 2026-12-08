@@ -410,6 +410,27 @@ struct StoreRunBoard: Equatable {
         }
     }
 
+    var hasReferences: Bool { reports.values.contains { !$0.references.isEmpty } }
+
+    /// What the character says while no service has a period value, or nil
+    /// before the first run.
+    var guidance: UsageHighlight? {
+        guard !reports.isEmpty else { return nil }
+        if reports.values.contains(where: { $0.state == .needsReselection }) {
+            return .init(tone: .attention, title: "選び直そう", message: "設定の「サービス連携」で、読み取り先を選び直してね。")
+        }
+        if reports.values.allSatisfy({ $0.state == .notSelected }) {
+            return .init(tone: .calm, title: "はじめよう", message: "設定の「サービス連携」で、読み取り先を選ぼう。")
+        }
+        if hasReferences {
+            return .init(tone: .calm, title: "読み取ったよ", message: "残り％を出せないサービスは、参考値を下に表示するよ。")
+        }
+        if reports.values.contains(where: \.isError) {
+            return .init(tone: .attention, title: "取得できなかったよ", message: "下の案内を確認してね。")
+        }
+        return .init(tone: .calm, title: "記録がないよ", message: "期間内の利用記録は、まだ見つからないよ。")
+    }
+
     mutating func forget(_ serviceID: String) {
         reports[serviceID] = nil
         retained[serviceID] = nil

@@ -107,7 +107,9 @@ final class StoreBookmarkStore {
         guard identity(sourceID: sourceID) != nil else { return .needsReselection }
         do {
             let resolved = try operations.resolve(bookmark)
-            return resolved.stale ? .needsReselection : .saved(resolved.url)
+            // A stale bookmark still resolves; `withAccess` renews it, and the
+            // recorded identity decides whether it names the same target.
+            return .saved(resolved.url)
         } catch {
             return .needsReselection
         }
