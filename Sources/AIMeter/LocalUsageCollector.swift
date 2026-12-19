@@ -46,6 +46,8 @@ enum LocalUsageCollector {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ai_meter_usage.json")
     }()
 
+    private static let isoFormatterLock = NSLock()
+
     private static let isoFormatterFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -58,7 +60,101 @@ enum LocalUsageCollector {
         return f
     }()
 
+    private static func parseFastISO8601(_ str: String) -> Date? {
+        let utf8 = str.utf8
+        let count = utf8.count
+        guard count >= 20 else { return nil }
+        return str.withCString { ptr -> Date? in
+            @inline(__always)
+            func byte(_ index: Int) -> UInt8 {
+                UInt8(bitPattern: ptr[index])
+            }
+            @inline(__always)
+            func digit(_ index: Int) -> Int? {
+                let b = byte(index)
+                guard b >= 48 && b <= 57 else { return nil }
+                return Int(b - 48)
+            }
+            @inline(__always)
+            func twoDigits(_ index: Int) -> Int? {
+                guard let a = digit(index), let b = digit(index + 1) else { return nil }
+                return a * 10 + b
+            }
+
+            // YYYY-MM-DD[T|t]HH:MM:SS
+            guard byte(4) == 45, byte(7) == 45,
+                  (byte(10) == 84 || byte(10) == 116),
+                  byte(13) == 58, byte(16) == 58,
+                  let y0 = twoDigits(0), let y1 = twoDigits(2),
+                  let month = twoDigits(5), let day = twoDigits(8),
+                  let hour = twoDigits(11), let minute = twoDigits(14), let second = twoDigits(17) else {
+                return nil
+            }
+            let year = y0 * 100 + y1
+            guard year >= 1, month >= 1 && month <= 12,
+                  hour <= 23, minute <= 59, second <= 59 else {
+                return nil
+            }
+            let maxDay: Int
+            switch month {
+            case 1, 3, 5, 7, 8, 10, 12: maxDay = 31
+            case 4, 6, 9, 11: maxDay = 30
+            default:
+                let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+                maxDay = isLeap ? 29 : 28
+            }
+            guard day >= 1 && day <= maxDay else { return nil }
+
+            var idx = 19
+            var fraction = 0.0
+            if idx < count && byte(idx) == 46 { // '.'
+                idx += 1
+                var scale = 0.1
+                var fracDigits = 0
+                while idx < count, let d = digit(idx) {
+                    if fracDigits < 9 {
+                        fraction += Double(d) * scale
+                        scale *= 0.1
+                    }
+                    fracDigits += 1
+                    idx += 1
+                }
+                guard fracDigits > 0 else { return nil }
+            }
+
+            guard idx < count else { return nil }
+            let tzByte = byte(idx)
+            var tzOffsetSeconds = 0
+            if tzByte == 90 || tzByte == 122 { // 'Z' or 'z'
+                guard idx + 1 == count else { return nil }
+            } else if tzByte == 43 || tzByte == 45 { // '+' or '-'
+                guard idx + 6 == count, byte(idx + 3) == 58,
+                      let tzHour = twoDigits(idx + 1), let tzMin = twoDigits(idx + 4),
+                      tzHour <= 23, tzMin <= 59 else {
+                    return nil
+                }
+                let sign = tzByte == 43 ? 1 : -1
+                tzOffsetSeconds = sign * (tzHour * 3600 + tzMin * 60)
+            } else {
+                return nil
+            }
+
+            // Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+            let y = year - (month <= 2 ? 1 : 0)
+            let era = (y >= 0 ? y : y - 399) / 400
+            let yoe = y - era * 400
+            let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+            let days = era * 146097 + doe - 719468
+            let epochSeconds = Int64(days) * 86400 + Int64(hour * 3600 + minute * 60 + second - tzOffsetSeconds)
+            return Date(timeIntervalSince1970: Double(epochSeconds) + fraction)
+        }
+    }
+
     static func parseISODate(_ str: String) -> Date? {
+        if let fast = parseFastISO8601(str) { return fast }
+        isoFormatterLock.lock()
+        defer { isoFormatterLock.unlock() }
         if let d = isoFormatterFractional.date(from: str) { return d }
         if let d = isoFormatterStandard.date(from: str) { return d }
         // Fallback for timestamps missing Z or non-standard
@@ -473,37 +569,98 @@ enum LocalUsageCollector {
                 }
             }
 
-            var incomplete: Set<String> = []
-            var failed: Set<String> = []
-            var attempted = 0
-            var firstFailure: Error?
-            // Each provider has its own budget so one oversized history cannot stop the others.
-            func run<Value>(_ id: String, _ body: (BoundedInput, ScanReport) throws -> Value) throws -> Value? {
-                guard enabled(id) else { return nil }
-                attempted += 1
-                let report = ScanReport()
-                do {
-                    let value = try body(BoundedInput(limits: limits), report)
-                    if report.isPartial { incomplete.insert(id) }
-                    // Nothing readable is a failure, not a measured zero.
-                    if report.failedFiles > 0, report.readFiles == 0, let error = report.firstError { throw error }
-                    return value
-                } catch {
-                    if error is CancellationError { throw error }
-                    incomplete.insert(id)
-                    failed.insert(id)
-                    if firstFailure == nil { firstFailure = error }
-                    return nil
-                }
+            enum ProviderOutput {
+                case openai(CodexResult)
+                case gemini((used: ProviderPeriodUsageJSON, raw: ProviderPeriodUsageJSON, cost: Double))
+                case claude(CustomProviderUsageJSON)
+                case grokbot(CustomProviderUsageJSON?)
+                case copilot(CustomProviderUsageJSON?)
+                case windsurf(CustomProviderUsageJSON?)
+                case cursor(CustomProviderUsageJSON?)
+            }
+            struct ProviderTaskOutcome {
+                let id: String
+                let partial: Bool
+                let output: ProviderOutput?
+                let error: Error?
             }
 
-            let codex = try run("openai") { try collectCodex(now: now, cutoffs: cutoffs, customPath: customPaths["openai"] ?? customPaths["codex"], home: home, input: $0, report: $1, cache: cache) }
-            let gemini = try run("gemini") { try collectGemini(now: now, cutoffs: cutoffs, customPath: customPaths["gemini"], home: home, input: $0, report: $1, cache: cache) }
-            let claude = try run("claude") { try collectClaude(now: now, cutoffs: cutoffs, customPath: customPaths["claude"], home: home, input: $0, report: $1, cache: cache) }
-            let grok = try run("grokbot") { try collectGrokBot(now: now, cutoffs: cutoffs, customPath: customPaths["grokbot"], home: home, input: $0, report: $1) }
-            let copilot = try run("copilot") { try collectCopilot(now: now, cutoffs: cutoffs, customPath: customPaths["copilot"], home: home, input: $0, report: $1, cache: cache) }
-            let windsurf = try run("windsurf") { input, _ in try collectWindsurf(customPath: customPaths["windsurf"], home: home, input: input) }
-            let cursor = try run("cursor") { try collectCursor(now: now, cutoffs: cutoffs, customPath: customPaths["cursor"], home: home, input: $0, report: $1) }
+            let providerOrder = ["openai", "gemini", "claude", "grokbot", "copilot", "windsurf", "cursor"]
+            let activeProviders = providerOrder.filter(enabled)
+            let outcomesByID: [String: ProviderTaskOutcome] = try await withThrowingTaskGroup(of: ProviderTaskOutcome.self) { group in
+                for id in activeProviders {
+                    group.addTask {
+                        let report = ScanReport()
+                        let input = BoundedInput(limits: limits)
+                        do {
+                            let output: ProviderOutput
+                            switch id {
+                            case "openai":
+                                output = .openai(try collectCodex(now: now, cutoffs: cutoffs, customPath: customPaths["openai"] ?? customPaths["codex"], home: home, input: input, report: report, cache: cache))
+                            case "gemini":
+                                output = .gemini(try collectGemini(now: now, cutoffs: cutoffs, customPath: customPaths["gemini"], home: home, input: input, report: report, cache: cache))
+                            case "claude":
+                                output = .claude(try collectClaude(now: now, cutoffs: cutoffs, customPath: customPaths["claude"], home: home, input: input, report: report, cache: cache))
+                            case "grokbot":
+                                output = .grokbot(try collectGrokBot(now: now, cutoffs: cutoffs, customPath: customPaths["grokbot"], home: home, input: input, report: report))
+                            case "copilot":
+                                output = .copilot(try collectCopilot(now: now, cutoffs: cutoffs, customPath: customPaths["copilot"], home: home, input: input, report: report, cache: cache))
+                            case "windsurf":
+                                output = .windsurf(try collectWindsurf(customPath: customPaths["windsurf"], home: home, input: input))
+                            case "cursor":
+                                output = .cursor(try collectCursor(now: now, cutoffs: cutoffs, customPath: customPaths["cursor"], home: home, input: input, report: report))
+                            default:
+                                preconditionFailure("Unexpected provider id: \(id)")
+                            }
+                            if report.failedFiles > 0, report.readFiles == 0, let error = report.firstError {
+                                throw error
+                            }
+                            return ProviderTaskOutcome(id: id, partial: report.isPartial, output: output, error: nil)
+                        } catch {
+                            if error is CancellationError { throw error }
+                            return ProviderTaskOutcome(id: id, partial: true, output: nil, error: error)
+                        }
+                    }
+                }
+                var collected: [String: ProviderTaskOutcome] = [:]
+                for try await outcome in group {
+                    collected[outcome.id] = outcome
+                }
+                return collected
+            }
+
+            var incomplete: Set<String> = []
+            var failed: Set<String> = []
+            let attempted = activeProviders.count
+            var firstFailure: Error?
+            var codex: CodexResult?
+            var gemini: (used: ProviderPeriodUsageJSON, raw: ProviderPeriodUsageJSON, cost: Double)?
+            var claude: CustomProviderUsageJSON?
+            var grok: CustomProviderUsageJSON??
+            var copilot: CustomProviderUsageJSON??
+            var windsurf: CustomProviderUsageJSON??
+            var cursor: CustomProviderUsageJSON??
+
+            // Reduce in canonical provider order so firstFailure remains deterministic.
+            for id in activeProviders {
+                guard let outcome = outcomesByID[id] else { continue }
+                if outcome.partial { incomplete.insert(id) }
+                if let error = outcome.error {
+                    failed.insert(id)
+                    if firstFailure == nil { firstFailure = error }
+                    continue
+                }
+                switch outcome.output {
+                case let .openai(value): codex = value
+                case let .gemini(value): gemini = value
+                case let .claude(value): claude = value
+                case let .grokbot(value): grok = value
+                case let .copilot(value): copilot = value
+                case let .windsurf(value): windsurf = value
+                case let .cursor(value): cursor = value
+                case nil: break
+                }
+            }
 
             if attempted > 0, failed.count == attempted, let firstFailure { throw firstFailure }
 
@@ -1028,7 +1185,7 @@ enum LocalUsageCollector {
             var kept: [GeminiRecord] = []
             for (index, fileURL) in files.enumerated() where modified(fileURL, since: cutoff30d) {
                 try isolated(input, report) {
-                    let records = try lineRecords(fileURL, kind: "gemini", markers: [], input: input,
+                    let records = try lineRecords(fileURL, kind: "gemini", markers: ["\"created_at\""], input: input,
                                                   report: report, cache: cache, parse: parseGeminiTranscriptLine)
                     for record in records where record.date >= cutoff30d {
                         if files.count > 1, let fingerprint = record.identity {
@@ -1422,7 +1579,7 @@ enum LocalUsageCollector {
         for fileURL in try listFiles(copilotBase, input, report) {
             guard fileURL.lastPathComponent == "events.jsonl", modified(fileURL, since: cutoff30d) else { continue }
             try isolated(input, report) {
-                let records = try lineRecords(fileURL, kind: "copilot", markers: [], input: input,
+                let records = try lineRecords(fileURL, kind: "copilot", markers: ["\"user.message\"", "\"session.start\"", "\"session.usage_checkpoint\""], input: input,
                                               report: report, cache: cache, parse: parseCopilotLine)
                 let started = records.compactMap(\.date).min()
                 var next = usedCounts
@@ -1563,14 +1720,19 @@ enum LocalUsageCollector {
 
     // MARK: - Simple Base32 Decoder
     private static func decodeBase32(_ input: String) -> String {
-        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
         var bits = 0
         var value = 0
-        var outputData = Data()
+        var outputData = Data(capacity: (input.utf8.count * 5) / 8)
 
-        for char in input {
-            guard let idx = alphabet.firstIndex(of: char) else { continue }
-            let val = alphabet.distance(from: alphabet.startIndex, to: idx)
+        for byte in input.utf8 {
+            let val: Int
+            if byte >= 65 && byte <= 90 { // 'A'...'Z'
+                val = Int(byte - 65)
+            } else if byte >= 50 && byte <= 55 { // '2'...'7'
+                val = Int(byte - 50) + 26
+            } else {
+                continue
+            }
             value = (value << 5) | val
             bits += 5
             if bits >= 8 {

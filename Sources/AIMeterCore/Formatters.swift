@@ -63,16 +63,31 @@ public func formatCompactTokenCount(_ count: Int) -> String {
     }
 }
 
+private enum ResetTimestampFormatters {
+    private static let lock = NSLock()
+    private static let todayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    private static let fullFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM/dd HH:mm"
+        return f
+    }()
+
+    static func string(from date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let formatter = Calendar.current.isDateInToday(date) ? todayFormatter : fullFormatter
+        return formatter.string(from: date)
+    }
+}
+
 public func formatResetTimestamp(_ epoch: Int?) -> String? {
     guard let epoch, epoch > 0 else { return nil }
     let date = Date(timeIntervalSince1970: TimeInterval(epoch))
-    let formatter = DateFormatter()
-    if Calendar.current.isDateInToday(date) {
-        formatter.dateFormat = "HH:mm"
-    } else {
-        formatter.dateFormat = "MM/dd HH:mm"
-    }
-    return formatter.string(from: date)
+    return ResetTimestampFormatters.string(from: date)
 }
 
 public func formatRemainingTime(from epoch: Int?, now: Date = Date()) -> String? {

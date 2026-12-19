@@ -163,8 +163,9 @@ extension UsageMonitor {
 
     var activeBottlenecks: [ServiceBottleneck] {
         var list: [ServiceBottleneck] = []
-        if showOpenAISection && showOpenAIInMenuBar, !openaiMetrics.isEmpty {
-            if let minMetric = openaiMetrics.filter(\.isRemainingAvailable).min(by: { $0.remainingRatio < $1.remainingRatio }) {
+        if showOpenAISection && showOpenAIInMenuBar {
+            let currentOpenAI = openaiMetrics
+            if let minMetric = currentOpenAI.filter(\.isRemainingAvailable).min(by: { $0.remainingRatio < $1.remainingRatio }) {
                 list.append(ServiceBottleneck(
                     id: "openai",
                     name: "OpenAI",
@@ -177,8 +178,9 @@ extension UsageMonitor {
                 ))
             }
         }
-        if showGeminiSection && showGeminiInMenuBar, !geminiMetrics.isEmpty {
-            if let minMetric = geminiMetrics.filter(\.isRemainingAvailable).min(by: { $0.remainingRatio < $1.remainingRatio }) {
+        if showGeminiSection && showGeminiInMenuBar {
+            let currentGemini = geminiMetrics
+            if let minMetric = currentGemini.filter(\.isRemainingAvailable).min(by: { $0.remainingRatio < $1.remainingRatio }) {
                 list.append(ServiceBottleneck(
                     id: "gemini",
                     name: "Gemini",
@@ -230,13 +232,15 @@ extension UsageMonitor {
     }
 
     private var menuBarValues: String {
-        let bottlenecks = activeBottlenecks
-        var services: [(String, [PeriodUsageMetric])] = []
-        if showOpenAISection && showOpenAIInMenuBar { services.append(("GPT", openaiMetrics)) }
-        if showGeminiSection && showGeminiInMenuBar { services.append(("Gem", geminiMetrics)) }
-        if showAntigravitySection && showAntigravityInMenuBar { services.append(("AG", antigravityMetrics)) }
-        for sub in customSubscriptions where sub.isEnabled && sub.showInMenuBar {
-            services.append((sub.shortName, metrics(for: sub)))
+        func enabledMenuBarServices() -> [(String, [PeriodUsageMetric])] {
+            var services: [(String, [PeriodUsageMetric])] = []
+            if showOpenAISection && showOpenAIInMenuBar { services.append(("GPT", openaiMetrics)) }
+            if showGeminiSection && showGeminiInMenuBar { services.append(("Gem", geminiMetrics)) }
+            if showAntigravitySection && showAntigravityInMenuBar { services.append(("AG", antigravityMetrics)) }
+            for sub in customSubscriptions where sub.isEnabled && sub.showInMenuBar {
+                services.append((sub.shortName, metrics(for: sub)))
+            }
+            return services
         }
         func display(_ metrics: [PeriodUsageMetric]) -> String {
             guard let metric = activeMetric(for: metrics) else {
@@ -244,28 +248,30 @@ extension UsageMonitor {
             }
             return metric.remainingSource.percentText(metric.remainingPercent)
         }
-        let fallback = services.first.map { "\($0.0) \(display($0.1))" } ?? "AIMeter"
+        func fallbackTitle() -> String {
+            enabledMenuBarServices().first.map { "\($0.0) \(display($0.1))" } ?? "AIMeter"
+        }
 
         let mode = MenuBarDisplayMode(rawValue: menuBarDisplayMode) ?? .smart
         switch mode {
         case .smart:
-            if let first = bottlenecks.first {
+            if let first = activeBottlenecks.first {
                 let prefix = first.remainingPercent < 15 ? "⚠️ " : ""
                 return "\(prefix)\(first.shortName) 残\(first.remainingSource.percentText(first.remainingPercent))"
             }
-            return fallback
+            return fallbackTitle()
         case .compact:
-            let topTwo = bottlenecks.prefix(2)
+            let topTwo = activeBottlenecks.prefix(2)
             let warning = (topTwo.first?.remainingPercent ?? 100) < 15 ? "⚠️ " : ""
-            return topTwo.isEmpty ? fallback : warning + topTwo.map { "\($0.shortName) 残\($0.remainingSource.percentText($0.remainingPercent))" }.joined(separator: " · ")
+            return topTwo.isEmpty ? fallbackTitle() : warning + topTwo.map { "\($0.shortName) 残\($0.remainingSource.percentText($0.remainingPercent))" }.joined(separator: " · ")
         case .iconOnly:
-            if let first = bottlenecks.first {
+            if let first = activeBottlenecks.first {
                 let warning = first.remainingPercent < 15 ? "⚠️ " : ""
                 return "\(warning)残\(first.remainingSource.percentText(first.remainingPercent))"
             }
-            return fallback
+            return fallbackTitle()
         case .all:
-            let segments = services.map { "\($0.0):\(display($0.1))" }
+            let segments = enabledMenuBarServices().map { "\($0.0):\(display($0.1))" }
             return segments.isEmpty ? "AIMeter" : segments.joined(separator: " ")
         }
     }

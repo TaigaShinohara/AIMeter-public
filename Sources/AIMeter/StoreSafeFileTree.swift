@@ -176,17 +176,17 @@ enum StoreSafeFileTree {
                     guard actual.st_size <= Int64(limits.totalBytes - totalBytes) else { throw Failure.limit }
                     var consumed = 0
                     var reachedEOF = false
+                    var readBuffer = [UInt8](repeating: 0, count: min(32 * 1024, Int(actual.st_size)))
                     func nextChunk() throws -> Data {
                         try check()
                         if reachedEOF { return Data() }
                         let remaining = Int(actual.st_size) - consumed
                         if remaining == 0 { reachedEOF = true; return Data() }
-                        let amount = min(32 * 1024, remaining, limits.fileBytes - consumed,
+                        let amount = min(readBuffer.count, remaining, limits.fileBytes - consumed,
                                          limits.totalBytes - totalBytes)
                         guard amount > 0 else { throw Failure.limit }
-                        var buffer = [UInt8](repeating: 0, count: amount)
-                        let count = buffer.withUnsafeMutableBytes { bytes in
-                            Darwin.read(childFD, bytes.baseAddress, bytes.count)
+                        let count = readBuffer.withUnsafeMutableBytes { bytes in
+                            Darwin.read(childFD, bytes.baseAddress, amount)
                         }
                         guard count >= 0 else { throw Failure.io }
                         // An early EOF means the observed file could not be
@@ -200,12 +200,15 @@ enum StoreSafeFileTree {
                               count <= limits.totalBytes - totalBytes else { throw Failure.limit }
                         consumed += count
                         totalBytes += count
-                        return Data(buffer.prefix(count))
+                        return readBuffer.withUnsafeBytes { bytes in
+                            Data(bytes: bytes.baseAddress!, count: count)
+                        }
                     }
                     // A live log keeps growing while it is read. The bytes
                     // present at open stay valid when the file only grew:
                     // same entity, longer, and the snapshot's tail untouched.
-                    var tail = Data()
+                    var tail: [UInt8] = []
+                    tail.reserveCapacity(128)
                     func isUnchangedOrAppended() -> Bool {
                         var after = stat()
                         guard fstat(childFD, &after) == 0 else { return false }
@@ -216,11 +219,21 @@ enum StoreSafeFileTree {
                         let count = buffer.withUnsafeMutableBytes {
                             pread(childFD, $0.baseAddress, $0.count, actual.st_size - off_t(tail.count))
                         }
-                        return count == tail.count && Data(buffer) == tail
+                        return count == tail.count && buffer == tail
                     }
                     func trackedChunk() throws -> Data {
                         let chunk = try nextChunk()
-                        if !chunk.isEmpty { tail = Data((tail + chunk.suffix(64)).suffix(64)) }
+                        if !chunk.isEmpty {
+                            if chunk.count >= 64 {
+                                tail.removeAll(keepingCapacity: true)
+                                tail.append(contentsOf: chunk.suffix(64))
+                            } else {
+                                tail.append(contentsOf: chunk)
+                                if tail.count > 64 {
+                                    tail.removeFirst(tail.count - 64)
+                                }
+                            }
+                        }
                         return chunk
                     }
                     if let visitFile {
@@ -252,15 +265,35 @@ enum StoreSafeFileTree {
     /// of the markers, so a huge unrelated record cannot fail the scan. A final
     /// unterminated JSON object that does not parse is a record still being
     /// written and is ignored.
+    private static func newline(in data: Data, from start: Data.Index) -> Data.Index? {
+        data[start...].withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress, let found = memchr(base, 10, buffer.count) else { return nil }
+            return start + base.distance(to: UnsafeRawPointer(found))
+        }
+    }
+
     static func readLines(nextChunk: () throws -> Data, limit: Int, markers: [String] = [],
                           oversized: (_ containsMarker: Bool) throws -> Void,
                           body: (Data) throws -> Void) throws {
         guard limit > 0 else { throw Failure.limit }
-        let needles = markers.map { Data($0.utf8) }
+        let needles = markers.filter { !$0.isEmpty }.map { Data($0.utf8) }
         let overlap = max(0, (needles.map(\.count).max() ?? 0) - 1)
         var pending = Data()
         var tooLong = false, matched = false
         var markerTail = Data()
+
+        @inline(__always)
+        func matchesAnyNeedle(_ buffer: UnsafeRawBufferPointer) -> Bool {
+            guard let base = buffer.baseAddress, buffer.count > 0 else { return false }
+            for needle in needles {
+                let found = needle.withUnsafeBytes {
+                    memmem(base, buffer.count, $0.baseAddress, $0.count) != nil
+                }
+                if found { return true }
+            }
+            return false
+        }
+
         func consume(_ bytes: Data) {
             if !tooLong, bytes.count <= limit - pending.count {
                 pending.append(bytes)
@@ -268,20 +301,37 @@ enum StoreSafeFileTree {
             }
             if !tooLong {
                 tooLong = true
-                markerTail = pending
-                pending = Data()
-                matched = needles.contains { markerTail.range(of: $0) != nil }
-                markerTail = Data(markerTail.suffix(overlap))
+                if !needles.isEmpty {
+                    matched = pending.withUnsafeBytes(matchesAnyNeedle)
+                    if !matched && overlap > 0 {
+                        markerTail.removeAll(keepingCapacity: true)
+                        markerTail.append(pending.suffix(overlap))
+                    }
+                }
+                pending.removeAll(keepingCapacity: false)
             }
-            var search = markerTail
-            search.append(bytes)
-            if !matched { matched = needles.contains { search.range(of: $0) != nil } }
-            markerTail = Data(search.suffix(overlap))
+            if !needles.isEmpty, !matched {
+                if markerTail.isEmpty {
+                    matched = bytes.withUnsafeBytes(matchesAnyNeedle)
+                    if !matched && overlap > 0 {
+                        markerTail.append(bytes.suffix(overlap))
+                    }
+                } else {
+                    markerTail.append(bytes)
+                    matched = markerTail.withUnsafeBytes(matchesAnyNeedle)
+                    if matched {
+                        markerTail.removeAll(keepingCapacity: true)
+                    } else if markerTail.count > overlap {
+                        let tailStart = markerTail.endIndex - overlap
+                        markerTail = Data(markerTail[tailStart...])
+                    }
+                }
+            }
         }
         func deliver(terminated: Bool) throws {
             defer {
                 pending.removeAll(keepingCapacity: true)
-                markerTail = Data()
+                markerTail.removeAll(keepingCapacity: true)
                 tooLong = false
                 matched = false
             }
@@ -294,7 +344,7 @@ enum StoreSafeFileTree {
             let chunk = try nextChunk()
             if chunk.isEmpty { break }
             var start = chunk.startIndex
-            while let end = chunk[start...].firstIndex(of: 10) {
+            while let end = Self.newline(in: chunk, from: start) {
                 consume(chunk[start..<end])
                 try deliver(terminated: true)
                 start = end + 1

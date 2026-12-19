@@ -67,7 +67,7 @@ final class UsageFileCache: @unchecked Sendable {
         let old = entry(key)
         if let old, old.stamp == stamp, let records = old.records as? [Record], let tail = old.tail as? [Record] {
             report?.skipped += old.skipped
-            return records + tail
+            return tail.isEmpty ? records : records + tail
         }
         var records: [Record] = []
         var tail: [Record] = []
@@ -91,7 +91,7 @@ final class UsageFileCache: @unchecked Sendable {
         report?.skipped += skipped
         store(Entry(stamp: stamp, resume: position, records: records, tail: tail, skipped: skipped,
                     used: ProcessInfo.processInfo.systemUptime), for: key)
-        return records + tail
+        return tail.isEmpty ? records : records + tail
     }
 
     /// For documents rewritten as a whole.
