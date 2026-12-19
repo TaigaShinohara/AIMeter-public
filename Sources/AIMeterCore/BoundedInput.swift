@@ -147,8 +147,12 @@ public final class BoundedInput {
         let maximum = min(limits.fileBytes, limits.jsonBytes)
         let handle = try openRegular(url, maximum: maximum)
         defer { try? handle.close() }
+        var info = stat()
+        let initialCapacity = fstat(handle.fileDescriptor, &info) == 0
+            ? min(Int(max(0, info.st_size)), maximum)
+            : 0
         var consumed = 0
-        var result = Data()
+        var result = Data(capacity: initialCapacity)
         while true {
             let chunk = try read(handle, consumed: &consumed, maximum: maximum)
             if chunk.isEmpty { break }
@@ -311,33 +315,73 @@ public final class BoundedInput {
 
         var consumed = position.offset
         var lineLength = 0
-        var recent = position.tail
+        var recent = Array(position.tail.suffix(64))
+        recent.reserveCapacity(128)
+        var lastCompleteTail = recent
+        lastCompleteTail.reserveCapacity(64)
         var pending = Data()
         var markerTail = Data()
         var matched = includingFirstLine && position.offset == 0
         var oversized = false
 
-        func remember(_ bytes: Data) {
-            recent.append(bytes.suffix(64))
-            recent = Data(recent.suffix(64))
+        @inline(__always)
+        func matchesAnyNeedle(_ buffer: UnsafeRawBufferPointer) -> Bool {
+            guard let base = buffer.baseAddress, buffer.count > 0 else { return false }
+            for needle in needles {
+                let found = needle.withUnsafeBytes {
+                    memmem(base, buffer.count, $0.baseAddress, $0.count) != nil
+                }
+                if found { return true }
+            }
+            return false
         }
 
-        func consume(_ bytes: Data) throws {
+        @inline(__always)
+        func remember(_ bytes: Data) {
+            let count = bytes.count
+            guard count > 0 else { return }
+            if count >= 64 {
+                recent.removeAll(keepingCapacity: true)
+                recent.append(contentsOf: bytes.suffix(64))
+            } else {
+                recent.append(contentsOf: bytes)
+                if recent.count > 64 {
+                    recent.removeFirst(recent.count - 64)
+                }
+            }
+        }
+
+        @inline(__always)
+        func rememberNewline() {
+            recent.append(10)
+            if recent.count > 64 {
+                recent.removeFirst(recent.count - 64)
+            }
+            lastCompleteTail.removeAll(keepingCapacity: true)
+            lastCompleteTail.append(contentsOf: recent)
+        }
+
+        func consume(_ bytes: Data, completeLine: Bool) throws {
             try check()
             lineLength += bytes.count
             remember(bytes)
             if !needles.isEmpty, !matched {
-                var search = markerTail
-                search.append(bytes)
-                // memmem: Data.range is too slow to repeat for several markers.
-                matched = search.withUnsafeBytes { haystack in
-                    needles.contains { needle in
-                        needle.withUnsafeBytes {
-                            memmem(haystack.baseAddress, haystack.count, $0.baseAddress, $0.count) != nil
-                        }
+                if markerTail.isEmpty {
+                    // Fast path: avoid copying the line slice when it does not span chunks.
+                    matched = bytes.withUnsafeBytes(matchesAnyNeedle)
+                    if !matched && !completeLine && overlap > 0 {
+                        markerTail.append(bytes.suffix(overlap))
+                    }
+                } else {
+                    markerTail.append(bytes)
+                    matched = markerTail.withUnsafeBytes(matchesAnyNeedle)
+                    if matched || completeLine {
+                        markerTail.removeAll(keepingCapacity: true)
+                    } else if markerTail.count > overlap {
+                        let tailStart = markerTail.endIndex - overlap
+                        markerTail = Data(markerTail[tailStart...])
                     }
                 }
-                markerTail = matched ? Data() : Data(search.suffix(overlap))
             }
             if oversized {
                 if matched && onSkipped == nil { throw Failure.limit }
@@ -380,18 +424,18 @@ public final class BoundedInput {
                 if chunk.isEmpty { more = false; return }
                 var start = chunk.startIndex
                 while let end = Self.newline(in: chunk, from: start) {
-                    try consume(chunk[start..<end])
+                    try consume(chunk[start..<end], completeLine: true)
                     position.offset += lineLength + 1
-                    remember(chunk[end...end])
-                    position.tail = recent
+                    rememberNewline()
                     try deliver(terminated: true)
                     start = end + 1
                 }
                 if start < chunk.endIndex {
-                    try consume(chunk[start...])
+                    try consume(chunk[start...], completeLine: false)
                 }
             }
         }
+        position.tail = Data(lastCompleteTail)
         if lineLength > 0 { try deliver(terminated: false) }
         return position
     }
