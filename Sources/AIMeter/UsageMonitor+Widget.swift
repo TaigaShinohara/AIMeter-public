@@ -1,6 +1,65 @@
 import Foundation
+import AppKit
 import Combine
+import UserNotifications
 import AIMeterCore
+
+enum UsageNotificationAuthorizationState: Equatable {
+    case unknown
+    case notDetermined
+    case authorized
+    case denied
+    case unavailable
+}
+
+/// Wraps `UNUserNotificationCenter` safely so unbundled test processes never crash on `.current()`.
+@MainActor
+enum SystemUsageNotificationCenter {
+    static var isSupportedInCurrentProcess: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    static func authorizationState() async -> UsageNotificationAuthorizationState {
+        guard isSupportedInCurrentProcess else { return .unavailable }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined: return .notDetermined
+        case .authorized, .provisional: return .authorized
+        case .denied: return .denied
+        @unknown default: return .unknown
+        }
+    }
+
+    static func requestAuthorization() async -> UsageNotificationAuthorizationState {
+        guard isSupportedInCurrentProcess else { return .unavailable }
+        let current = await authorizationState()
+        guard current == .notDetermined else { return current }
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        return await authorizationState()
+    }
+
+    static func deliver(_ events: [UsageNotificationEvent]) async {
+        guard isSupportedInCurrentProcess, !events.isEmpty else { return }
+        let status = await authorizationState()
+        guard status == .authorized else { return }
+        let center = UNUserNotificationCenter.current()
+        for event in events {
+            let content = UNMutableNotificationContent()
+            content.title = event.title
+            content.body = event.body
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: event.id, content: content, trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
+    static func openSystemNotificationSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+}
 
 extension UsageMonitor {
     /// Both the floating window and WidgetKit use these exact, resolved metrics.
@@ -52,6 +111,120 @@ extension UsageMonitor {
         #endif
         return .resolve(services: services, hasData: hasUsageSnapshot, updatedAt: widgetUpdatedAt,
                         isRefreshing: isRefreshing, updateFailed: collectionError != nil || apiFailed, now: date)
+    }
+
+    var notificationSettings: UsageNotificationSettings {
+        UsageNotificationSettings(
+            isEnabled: notificationsEnabled,
+            lowRemainingEnabled: lowRemainingNotificationEnabled,
+            lowRemainingThresholdPercent: lowRemainingNotificationThreshold,
+            surplusBeforeResetEnabled: surplusBeforeResetNotificationEnabled,
+            surplusRemainingThresholdPercent: surplusRemainingNotificationThreshold,
+            surplusLeadTimeMode: UsageNotificationLeadTimeMode(rawValue: surplusNotificationLeadTimeMode) ?? .standard
+        )
+    }
+
+    func notificationServices() -> [HighlightService] {
+        var services: [HighlightService] = []
+        if showOpenAISection {
+            services.append(.init(id: "openai", name: "OpenAI Codex", metrics: openaiMetrics))
+        }
+        if showGeminiSection {
+            services.append(.init(id: "gemini", name: "Gemini", metrics: geminiMetrics))
+        }
+        if showAntigravitySection {
+            services.append(.init(id: "antigravity", name: "Antigravity", metrics: antigravityMetrics))
+        }
+        for sub in customSubscriptions where sub.isEnabled {
+            services.append(.init(id: sub.id, name: sub.name, metrics: metrics(for: sub)))
+        }
+        return services
+    }
+
+    @discardableResult
+    func evaluateUsageNotifications(at date: Date = Date()) -> [UsageNotificationEvent] {
+        guard !requiresCollectionIntroduction else { return [] }
+        var state = UsageNotificationState.decode(from: usageNotificationStateJSON)
+        let previousState = state
+        let events = UsageNotificationEvaluator.evaluate(
+            services: notificationServices(),
+            hasData: hasUsageSnapshot,
+            updatedAt: widgetUpdatedAt ?? lastUpdated,
+            updateFailed: collectionError != nil || apiFailed,
+            settings: notificationSettings,
+            state: &state,
+            now: date
+        )
+        if state != previousState, let encoded = state.encodeToString() {
+            usageNotificationStateJSON = encoded
+        }
+        return events
+    }
+
+    func evaluateAndDeliverNotifications(at date: Date = Date()) {
+        guard !requiresCollectionIntroduction, automaticallyPublishSnapshots || notificationDeliverer != nil else {
+            return
+        }
+        let events = evaluateUsageNotifications(at: date)
+        guard !events.isEmpty else { return }
+        if let deliverer = notificationDeliverer {
+            Task { await deliverer(events) }
+        } else {
+            Task { await SystemUsageNotificationCenter.deliver(events) }
+        }
+    }
+
+    func refreshNotificationAuthorizationStatus(requestIfNeeded: Bool = false) {
+        guard automaticallyPublishSnapshots else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let status: UsageNotificationAuthorizationState
+            if requestIfNeeded {
+                status = await SystemUsageNotificationCenter.requestAuthorization()
+            } else {
+                status = await SystemUsageNotificationCenter.authorizationState()
+            }
+            self.notificationAuthorizationStatus = status
+        }
+    }
+
+    func requestNotificationAuthorization() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.notificationAuthorizationStatus = await SystemUsageNotificationCenter.requestAuthorization()
+        }
+    }
+
+    func sendTestNotification() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let status = await SystemUsageNotificationCenter.requestAuthorization()
+            self.notificationAuthorizationStatus = status
+            guard status == .authorized else {
+                self.notificationTestFeedback = status == .denied
+                    ? "macOSの通知設定でAIMeterの通知を許可してください。"
+                    : "この実行環境では通知を送信できません。"
+                return
+            }
+            let event = UsageNotificationEvent(
+                id: "aimeter.test.\(UUID().uuidString)",
+                serviceID: "test",
+                serviceName: "AIMeter",
+                metricID: "test",
+                periodLabel: "テスト",
+                kind: .lowRemaining,
+                remainingPercent: 15,
+                resetTimestamp: nil,
+                title: "AIMeter 通知テスト",
+                body: "残り枠が少なくなった時や、余裕があるのにリセットが近い時にお知らせします。"
+            )
+            await SystemUsageNotificationCenter.deliver([event])
+            self.notificationTestFeedback = "テスト通知を送信しました。"
+        }
+    }
+
+    func openSystemNotificationSettings() {
+        SystemUsageNotificationCenter.openSystemNotificationSettings()
     }
 
     func observeWidgetSettings(to customURL: URL? = nil) {

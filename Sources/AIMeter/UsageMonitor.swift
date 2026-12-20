@@ -187,6 +187,17 @@ final class UsageMonitor: ObservableObject {
     @AppStorage("isWidgetPinned") var isWidgetPinned: Bool = true
     @Published var isDesktopWidgetOpen: Bool = false
 
+    // Usage Notification Preferences
+    @AppStorage("notificationsEnabled") var notificationsEnabled: Bool = true
+    @AppStorage("lowRemainingNotificationEnabled") var lowRemainingNotificationEnabled: Bool = true
+    @AppStorage("lowRemainingNotificationThreshold") var lowRemainingNotificationThreshold: Int = 15
+    @AppStorage("surplusBeforeResetNotificationEnabled") var surplusBeforeResetNotificationEnabled: Bool = true
+    @AppStorage("surplusRemainingNotificationThreshold") var surplusRemainingNotificationThreshold: Int = 50
+    @AppStorage("surplusNotificationLeadTimeMode") var surplusNotificationLeadTimeMode: String = UsageNotificationLeadTimeMode.standard.rawValue
+    @AppStorage("usageNotificationStateJSON") var usageNotificationStateJSON: String = ""
+    @Published var notificationAuthorizationStatus: UsageNotificationAuthorizationState = .unknown
+    @Published var notificationTestFeedback: String?
+
     // OpenAI Used Tokens per Period
     @Published var openaiUsed2h: Int = 0
     @Published var openaiUsed5h: Int = 0
@@ -247,6 +258,7 @@ final class UsageMonitor: ObservableObject {
     let automaticallyPublishSnapshots: Bool
     private var automaticMonitoringStarted = false
     let localCollector: ((Set<String>, IntegrationPermit) async throws -> LocalUsageData)?
+    let notificationDeliverer: (([UsageNotificationEvent]) async -> Void)?
     var localCollectionTask: Task<LocalUsageData, Error>?
     var localCollectionPermit: IntegrationPermit?
     let localCollectionPermitSlot = IntegrationPermitSlot()
@@ -271,7 +283,8 @@ final class UsageMonitor: ObservableObject {
          apiClient: BoundedAPIClient = BoundedAPIClient(),
          keychainOperations: KeychainHelper.Operations = .live,
          gcloudTokenProvider: ((APIReadBudget, IntegrationPermit) async -> String?)? = nil,
-         localCollector: ((Set<String>, IntegrationPermit) async throws -> LocalUsageData)? = nil) {
+         localCollector: ((Set<String>, IntegrationPermit) async throws -> LocalUsageData)? = nil,
+         notificationDeliverer: (([UsageNotificationEvent]) async -> Void)? = nil) {
         #if AIMETER_APP_STORE
         // Validate before reading preferences or starting any integration. The
         // package containing DistributionConfiguration may be built without the
@@ -318,9 +331,17 @@ final class UsageMonitor: ObservableObject {
         _isDetailedView = AppStorage(wrappedValue: false, "isDetailedView", store: defaults)
         _storedShowUsageAmounts = AppStorage(wrappedValue: false, "showUsageAmounts", store: defaults)
         _isWidgetPinned = AppStorage(wrappedValue: true, "isWidgetPinned", store: defaults)
+        _notificationsEnabled = AppStorage(wrappedValue: true, "notificationsEnabled", store: defaults)
+        _lowRemainingNotificationEnabled = AppStorage(wrappedValue: true, "lowRemainingNotificationEnabled", store: defaults)
+        _lowRemainingNotificationThreshold = AppStorage(wrappedValue: 15, "lowRemainingNotificationThreshold", store: defaults)
+        _surplusBeforeResetNotificationEnabled = AppStorage(wrappedValue: true, "surplusBeforeResetNotificationEnabled", store: defaults)
+        _surplusRemainingNotificationThreshold = AppStorage(wrappedValue: 50, "surplusRemainingNotificationThreshold", store: defaults)
+        _surplusNotificationLeadTimeMode = AppStorage(wrappedValue: UsageNotificationLeadTimeMode.standard.rawValue, "surplusNotificationLeadTimeMode", store: defaults)
+        _usageNotificationStateJSON = AppStorage(wrappedValue: "", "usageNotificationStateJSON", store: defaults)
         self.apiClient = apiClient
         self.gcloudTokenProvider = gcloudTokenProvider
         self.localCollector = localCollector
+        self.notificationDeliverer = notificationDeliverer
         self.automaticallyPublishSnapshots = startMonitoring
         self.openAICredential = OpenAICredentialState(operations: keychainOperations)
         #if AIMETER_APP_STORE
@@ -394,6 +415,7 @@ final class UsageMonitor: ObservableObject {
         #if !AIMETER_APP_STORE
         publishWidgetSnapshot()
         #endif
+        refreshNotificationAuthorizationStatus(requestIfNeeded: notificationsEnabled)
 
         Task {
             await refresh()
@@ -564,6 +586,9 @@ final class UsageMonitor: ObservableObject {
             hasFinishedCollection = true
             isRefreshing = false
             publishWidgetSnapshot()
+            if !refreshAfterPolicyChange {
+                evaluateAndDeliverNotifications()
+            }
             if refreshAfterPolicyChange {
                 refreshAfterPolicyChange = false
                 if automaticallyPublishSnapshots { Task { await self.refresh() } }

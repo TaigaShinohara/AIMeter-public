@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UserNotifications
 import AIMeterCore
 
 // MARK: - Notifications
@@ -38,9 +39,12 @@ private struct MenuBarLabelView: View {
 }
 
 // MARK: - App Delegate
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
+        if SystemUsageNotificationCenter.isSupportedInCurrentProcess {
+            UNUserNotificationCenter.current().delegate = self
+        }
         // SwiftUI opens the first Window scene by itself; honor "off" here.
         if !shouldShowDesktopWindowAtLaunch(defaults: .standard) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { closeDesktopWidgetWindow() }
@@ -50,6 +54,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         NotificationCenter.default.post(name: .showDesktopWidgetRequest, object: nil)
         return true
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .showDesktopWidgetRequest, object: nil)
+        }
+        completionHandler()
     }
 }
 

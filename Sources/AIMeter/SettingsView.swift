@@ -151,6 +151,104 @@ private struct GeneralSettingsView: View {
                 .help("パーセント計算の基準となる制限期間")
             }
 
+            SettingsSection("通知") {
+                SettingsToggle("残り枠やリセット前の通知を有効にする", isOn: $monitor.notificationsEnabled)
+                    .onChange(of: monitor.notificationsEnabled) { _, enabled in
+                        if enabled {
+                            monitor.requestNotificationAuthorization()
+                        }
+                    }
+
+                if monitor.notificationsEnabled {
+                    if monitor.notificationAuthorizationStatus == .denied {
+                        HStack {
+                            Text("macOSの通知設定でAIMeterの通知がオフになっています。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("通知設定を開く") {
+                                monitor.openSystemNotificationSettings()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                        }
+                    } else if monitor.notificationAuthorizationStatus == .notDetermined {
+                        HStack {
+                            Text("通知を受け取るにはmacOSでの許可が必要です。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("通知を許可") {
+                                monitor.requestNotificationAuthorization()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    SettingsToggle("残り枠が少なくなったら通知", isOn: $monitor.lowRemainingNotificationEnabled)
+                    if monitor.lowRemainingNotificationEnabled {
+                        SettingsLabeledContent("通知する残量") {
+                            Picker("通知する残量", selection: $monitor.lowRemainingNotificationThreshold) {
+                                Text("10%以下").tag(10)
+                                Text("15%以下（標準）").tag(15)
+                                Text("20%以下").tag(20)
+                                Text("25%以下").tag(25)
+                                Text("30%以下").tag(30)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+                    }
+
+                    SettingsToggle("余裕があるのにリセットが近い時に通知", isOn: $monitor.surplusBeforeResetNotificationEnabled)
+                    if monitor.surplusBeforeResetNotificationEnabled {
+                        SettingsLabeledContent("余裕とみなす残量") {
+                            Picker("余裕とみなす残量", selection: $monitor.surplusRemainingNotificationThreshold) {
+                                Text("40%以上").tag(40)
+                                Text("50%以上（標準）").tag(50)
+                                Text("60%以上").tag(60)
+                                Text("70%以上").tag(70)
+                                Text("80%以上").tag(80)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+
+                        SettingsLabeledContent("通知のタイミング") {
+                            Picker("通知のタイミング", selection: $monitor.surplusNotificationLeadTimeMode) {
+                                ForEach(UsageNotificationLeadTimeMode.allCases) { mode in
+                                    Text(mode.label).tag(mode.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+                    }
+
+                    HStack {
+                        Text("同じリセット周期内の重複通知は抑止されます。未取得やリセット時刻が不明な枠ではリセット前通知を行いません。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("テスト通知を送信") {
+                            monitor.sendTestNotification()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                    }
+
+                    if let feedback = monitor.notificationTestFeedback {
+                        Text(feedback)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onAppear {
+                monitor.refreshNotificationAuthorizationStatus()
+            }
+
             SettingsSection("データ更新") {
                 SettingsLabeledContent("前回の更新") {
                     Group {
