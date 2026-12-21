@@ -14,11 +14,11 @@ final class AIMeterTests: XCTestCase {
     }
 
     func testGaugeWarningSymbolAndColorThresholds() {
-        XCTAssertNil(gaugeWarningSymbol(for: 0.80))
-        XCTAssertNil(gaugeWarningSymbol(for: 0.35))
-        XCTAssertEqual(gaugeWarningSymbol(for: 0.34), "exclamationmark.triangle.fill")
-        XCTAssertEqual(gaugeWarningSymbol(for: 0.15), "exclamationmark.triangle.fill")
-        XCTAssertEqual(gaugeWarningSymbol(for: 0.14), "exclamationmark.octagon.fill")
+        XCTAssertNil(QuotaWarning(ratio: 0.80)?.symbol)
+        XCTAssertNil(QuotaWarning(ratio: 0.35)?.symbol)
+        XCTAssertEqual(QuotaWarning(ratio: 0.34)?.symbol, "exclamationmark.triangle.fill")
+        XCTAssertEqual(QuotaWarning(ratio: 0.15)?.symbol, "exclamationmark.triangle.fill")
+        XCTAssertEqual(QuotaWarning(ratio: 0.14)?.symbol, "exclamationmark.octagon.fill")
     }
 
     func testStartOfMonthAndPeriodTimestampsAreUTC() {
@@ -381,7 +381,7 @@ final class AIMeterTests: XCTestCase {
     }
 
     func testMenuBarDisplayModeLabelsAndHonestPresets() {
-        XCTAssertEqual(MenuBarDisplayMode.smart.label, "最逼迫のみ (推奨)")
+        XCTAssertEqual(MenuBarDisplayMode.smart.label, "残り％が最も少ない1件")
         XCTAssertEqual(MenuBarDisplayMode.compact.label, "コンパクト (2つ)")
         XCTAssertEqual(MenuBarDisplayMode.iconOnly.label, "数値のみ")
         XCTAssertEqual(MenuBarDisplayMode.all.label, "すべて表示")

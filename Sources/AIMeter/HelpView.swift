@@ -9,8 +9,8 @@ enum HelpQuestions {
     }
 
     static let items: [Item] = [
-        Item(id: "remaining", question: "「約」「未取得」は何を表していますか？",
-             answer: "「約」は設定した上限からの残量の目安です。公式残量を取得できない枠は「未取得」とし、0%や逼迫順位には含めません。Geminiのログからは公式残量を算出しません。"),
+        Item(id: "remaining", question: "「約」「未取得」の意味は？",
+             answer: "「約」は設定した上限からの目安です。「未取得」は残量が不明な枠です。0%と見なさず、残り％の比較から外します。Geminiのログから公式残量は分かりません。"),
         Item(id: "amounts", question: "使用量やリセット日時も見たい",
              answer: "使用量は「一般 → トークン量・利用回数を表示」で切り替えます。各サービスの情報ボタンで、データ元・参考額・取得できたリセット日時を確認できます。期間は「要点表示 / 全枠表示」、上限は「制限」で変更します。"),
         Item(id: "collection", question: "何を集計していますか？",
@@ -19,8 +19,8 @@ enum HelpQuestions {
              answer: otherDevicesAnswer),
         Item(id: "not-detected", question: notDetectedQuestion,
              answer: pathAnswer),
-        Item(id: "menu-bar", question: "メニューバーにはどの残量が表示されますか？",
-             answer: "残量を算出できる枠のうち、残り割合が最も少ない枠を表示します。「一般 → メニューバー」で表示モードや優先する期間を変更できます。"),
+        Item(id: "menu-bar", question: "メニューバーには何が出ますか？",
+             answer: "標準では残り％が最も少ない枠を表示します。「一般 → メニューバー」で表示モードや優先する期間を変更できます。"),
         Item(id: "stop", question: "収集を止める・OpenAIキーを変更するには？",
              answer: "「サービス連携」でサービスをオフにすると、ログ収集とクラウド取得を停止します。メニューバー表示の切替は表示だけを変えます。OpenAIのキーはKeychainに残り、同じ画面の「保存済みキーの保守」で削除できます。新しいキーは「OpenAIの組織API」で入力し、保存してください。"),
         Item(id: "widget", question: "デスクトップに常時表示するには？",
@@ -63,7 +63,7 @@ struct HelpView: View {
                     .accessibilityLabel("よくある質問を検索")
                 let items = HelpQuestions.matching(searchText)
                 if items.isEmpty {
-                    Text("該当する質問がありません。別の言葉で検索してください。")
+                    Text("質問が見つかりません。別の言葉で検索してください。")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { item in

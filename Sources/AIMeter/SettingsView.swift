@@ -108,7 +108,7 @@ private struct GeneralSettingsView: View {
             SettingsSection("利用状況の表示") {
                 SettingsToggle("トークン量・利用回数を表示", isOn: $monitor.showUsageAmounts)
                 DisclosureGroup("数値表示と保存について") {
-                    Text("通常は残り％のみ表示します。オフではmacOSウィジェットの共有ファイルにも使用量・上限の数値を保存しません。本体の集計は保持します。")
+                    Text("オフにすると残り％だけを表示します。使用量と上限はウィジェット用に保存しません。本体の集計は残ります。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -135,11 +135,11 @@ private struct GeneralSettingsView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                 }
-                .help("メニューバーアイコンの右側に表示する文字列のルール")
+                .help("アイコンの右に表示する内容を選びます")
 
-                SettingsLabeledContent("表示優先期間") {
-                    Picker("表示優先期間", selection: $monitor.menuBarPeriodMode) {
-                        Text("最も逼迫している枠（自動）").tag("min")
+                SettingsLabeledContent("優先する期間") {
+                    Picker("優先する期間", selection: $monitor.menuBarPeriodMode) {
+                        Text("残り％が最も少ない枠（自動）").tag("min")
                         Divider()
                         ForEach(LimitPeriod.allCases) { period in
                             Text(period.label).tag(period.rawValue)
@@ -148,7 +148,7 @@ private struct GeneralSettingsView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                 }
-                .help("パーセント計算の基準となる制限期間")
+                .help("メニューバーに表示する残り％の基準です")
             }
 
             SettingsSection("通知") {
@@ -162,7 +162,7 @@ private struct GeneralSettingsView: View {
                 if monitor.notificationsEnabled {
                     if monitor.notificationAuthorizationStatus == .denied {
                         HStack {
-                            Text("macOSの通知設定でAIMeterの通知がオフになっています。")
+                            Text("macOSでAIMeterの通知がオフになっています。")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                             Spacer()
@@ -227,7 +227,7 @@ private struct GeneralSettingsView: View {
                     }
 
                     HStack {
-                        Text("同じリセット周期内の重複通知は抑止されます。未取得やリセット時刻が不明な枠ではリセット前通知を行いません。")
+                        Text("次のリセットまで同じ通知は届きません。残量や時刻が不明な場合はリセット前の通知も届きません。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()

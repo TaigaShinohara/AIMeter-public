@@ -3,6 +3,14 @@ import AIMeterCore
 import XCTest
 
 final class WidgetAccessibilityTextTests: XCTestCase {
+    func testWarningsMatchMeterBoundaries() {
+        for percent in [14, 15, 34, 35] {
+            let row = WidgetRowText(item: WidgetUIFixtures.item(percent: percent), showAmounts: false)
+            XCTAssertEqual(row.accessibilityLabel.contains("残りわずか"), percent < 15)
+            XCTAssertEqual(row.accessibilityLabel.contains("注意"), (15..<35).contains(percent))
+        }
+    }
+
     func testOfficialAndConfiguredPercentagesHaveDifferentSpokenMeanings() {
         let official = WidgetRowText(item: WidgetUIFixtures.item(percent: 35, source: .official), showAmounts: true)
         let configured = WidgetRowText(item: WidgetUIFixtures.item(percent: 35, source: .configuredLimit), showAmounts: true)

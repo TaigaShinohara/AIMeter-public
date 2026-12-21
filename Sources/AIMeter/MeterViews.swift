@@ -124,21 +124,14 @@ struct AIMeterCardView: View {
             if monitor.requiresCollectionIntroduction {
                 CollectionIntroductionView(monitor: monitor)
             } else {
-                TimelineView(.periodic(from: .now, by: 60)) { _ in
-                    // A monitor refresh may be newer than the last timeline tick.
-                    CharacterSummaryView(highlight: monitor.characterHighlight())
-                }
-
-                UsageDisplayModePicker(isDetailedView: $monitor.isDetailedView)
-
                 // Provider Sections
                 if totalVisibleProvidersCount == 0 {
                     ContentUnavailableView {
-                        Label("表示するAIサービスがありません", systemImage: "slider.horizontal.3")
+                        Label("表示するAIがありません", systemImage: "slider.horizontal.3")
                     } description: {
-                        Text("設定からサービスを有効化してください")
+                        Text("「サービス連携」でAIをオンにしてください。")
                     } actions: {
-                        Button("設定を開く...") {
+                        Button("設定を開く") {
                             openSettingsWindow(openWindow: openWindow)
                         }
                         .buttonStyle(.borderedProminent)
@@ -146,6 +139,13 @@ struct AIMeterCardView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
                 } else {
+                    TimelineView(.periodic(from: .now, by: 60)) { _ in
+                        // A monitor refresh may be newer than the last timeline tick.
+                        CharacterSummaryView(highlight: monitor.characterHighlight())
+                    }
+
+                    UsageDisplayModePicker(isDetailedView: $monitor.isDetailedView)
+
                     ViewThatFits(in: .vertical) {
                         providerSectionsStack
                             .fixedSize(horizontal: false, vertical: true)

@@ -193,9 +193,7 @@ struct RemainingQuotaGauge: View {
     private var clampedRatio: Double { min(max(ratio, 0.0), 1.0) }
 
     private var barColor: Color {
-        if clampedRatio < 0.15 { return .red }
-        if clampedRatio < 0.35 { return .orange }
-        return Color.primary.opacity(colorScheme == .dark ? 0.72 : 0.62)
+        QuotaWarning(ratio: clampedRatio)?.color ?? Color.primary.opacity(colorScheme == .dark ? 0.72 : 0.62)
     }
 
     var body: some View {

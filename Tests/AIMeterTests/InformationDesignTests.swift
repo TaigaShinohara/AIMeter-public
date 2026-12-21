@@ -55,7 +55,26 @@ final class InformationDesignTests: XCTestCase {
                     appearance: appearance,
                     to: url.appendingPathComponent("settings-\(tab.rawValue)-\(suffix).png"))
             }
+            monitor.showOpenAISection = false
+            monitor.showGeminiSection = false
+            monitor.showAntigravitySection = false
+            try capture(AIMeterCardView(monitor: monitor, isMenuBar: true).environment(\.colorScheme, scheme),
+                size: NSSize(width: 348, height: 460), appearance: appearance,
+                to: url.appendingPathComponent("meter-empty-\(suffix).png"))
+            monitor.showOpenAISection = true
+            monitor.showGeminiSection = true
             for amounts in [false, true] {
+                let mode = amounts ? "amounts" : "percent"
+                try capture(ProviderUsageSection(
+                    title: "Codex", subtitle: "", usedCostUSD: 0, budgetUSD: 0,
+                    metrics: [
+                        .init(period: .fiveHours, usedTokens: 90, limitTokens: 100),
+                        .init(period: .daily, usedTokens: 75, limitTokens: 100),
+                        .init(period: .weekly, usedTokens: 1, limitTokens: 100),
+                        .init(period: .monthly, usedTokens: 0, limitTokens: 100, requiresOfficialQuota: true)
+                    ], highlightedPeriod: .fiveHours, showUsageAmounts: amounts, serviceID: "openai"
+                ).environment(\.colorScheme, scheme), size: NSSize(width: 300, height: 210),
+                    appearance: appearance, to: url.appendingPathComponent("warnings-\(mode)-\(suffix).png"))
                 monitor.showUsageAmounts = amounts
                 try capture(AIMeterCardView(monitor: monitor, isMenuBar: true).environment(\.colorScheme, scheme),
                     size: NSSize(width: 348, height: 720),

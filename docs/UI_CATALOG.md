@@ -1,6 +1,6 @@
 # UIカタログ：AIMeter
 
-- 最終更新：2026-11-22
+- 最終更新：2026-12-21
 - アート方針：`docs/ART_DIRECTION.md` の版 1.0 に準拠
 
 ## パーツ一覧（役割順）
@@ -11,7 +11,9 @@
 | `LiquidBallArtwork` | アプリの生命感と親しみを添える球体キャラクター | `Sources/AIMeter/LiquidBallArtwork.swift` | 使用中 |
 | `LiquidGlassSurface` | OS標準およびmacOS 26+のネイティブガラス面を提供する | `Sources/AIMeter/LiquidGlass.swift` | 使用中 |
 | `UsageDisplayModePicker` | 要点表示／全枠表示を切り替える | `Sources/AIMeter/UsageDisplayModePicker.swift` | 使用中 |
-| `ServiceUsageGroupBox`（`GroupBox`） | サービス別の利用状況とゲージをまとめて表示する | `Sources/AIMeter/ProviderUsageViews.swift` | 使用中 |
+| `ProviderUsageSection`（`GroupBox`） | サービス別の利用状況とゲージをまとめて表示する | `Sources/AIMeter/ProviderUsageViews.swift` | 使用中 |
+| `PeriodLimitRowView` | 期間と残り％を比較する。任意の残量は下段、未取得時の推定使用量は別ラベルで示す | `Sources/AIMeter/ProviderUsageViews.swift` | 使用中 |
+| `QuotaWarning` | 本体・Widgetで警告の記号、色、短い表示と読み上げを揃える。未取得には使わない | `Sources/AIMeterCore/QuotaWarning.swift` | 使用中 |
 | `SettingsForm` | 設定画面の標準Grouped Form基盤 | `Sources/AIMeter/SettingsStyle.swift` | 使用中 |
 | `SettingsSection` | 設定項目を意味のまとまりで区切る標準Section | `Sources/AIMeter/SettingsStyle.swift` | 使用中 |
 | `SettingsLabeledContent` | 設定のラベルと値・コントロールを標準配置する | `Sources/AIMeter/SettingsStyle.swift` | 使用中 |
@@ -77,7 +79,7 @@
 
 - 役割：概要 → 表示選択 → 集計対象と同意の3ページで、明示開始までログを読まない境界を守る。
 - 使う場面：初回の本体・メニューバー・設定。通常利用とWidgetには出さない。
-- 状態：概要／表示の試し操作／対象選択・全オフ／戻る・設定へ・次へ。表示だけでは保存済み設定を変更しない。
+- 状態：概要／表示の試し操作／対象選択・全オフ／戻る・AI選択へ・次へ。表示だけでは保存済み設定を変更しない。
 - 狙い：最初の残量までの反復説明・称賛・自動送りをなくす。標準の `ProviderUsageSection` と `UsageDisplayModePicker` を流用し、サンプルと明記する。
 - アート方針との対応：標準GroupBox、システム文字、静止したLiquidBall。新しい色や形を増やさない。
 - 実装の場所：`Sources/AIMeter/CollectionIntroduction.swift`
