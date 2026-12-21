@@ -69,11 +69,11 @@ struct PeriodLimitRowView: View {
                 }
 
                 Text(metric.isValid ? metric.remainingSource.percentText(pct) : "—")
-                    .font(.callout.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(metric.isRemainingAvailable ? (warning?.color ?? Color.primary) : Color.secondary)
+                    .font(.body.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(metric.isRemainingAvailable ? Color.primary : Color.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(width: 46, alignment: .trailing)
+                    .frame(width: 52, alignment: .trailing)
             }
 
             if showUsageAmounts && metric.isRemainingAvailable && metric.hasTokenAllowance {
@@ -232,7 +232,7 @@ struct ProviderUsageSection: View {
             Text("残り")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 46, alignment: .trailing)
+                .frame(width: 52, alignment: .trailing)
         }
     }
 

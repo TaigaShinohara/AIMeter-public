@@ -153,7 +153,7 @@ private struct SmallServiceContent: View {
                         // The widest value, 約100%, must leave room for 残り
                         // within the small widget's 128 pt content width.
                         .font(.system(size: 24, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(QuotaWarning(ratio: item.remainingRatio)?.color ?? .primary)
+                        .foregroundStyle(.primary)
                         .fixedSize()
                         .widgetLayoutFrame("primary.percent:\(item.id)")
                     Group {
@@ -252,7 +252,7 @@ private struct ServiceRow: View {
                             .frame(width: 50, alignment: .trailing)
                             Text(item.remainingSource.percentText(item.remainingPercent))
                                 .font(.system(size: 18, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(QuotaWarning(ratio: item.remainingRatio)?.color ?? .primary)
+                                .foregroundStyle(.primary)
                                 .fixedSize()
                                 .frame(width: 66, alignment: .trailing)
                                 .widgetLayoutFrame("primary:\(item.id)")
