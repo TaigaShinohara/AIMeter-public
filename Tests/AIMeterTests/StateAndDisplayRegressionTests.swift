@@ -124,7 +124,7 @@ final class StateAndDisplayRegressionTests: XCTestCase {
     @MainActor
     func testWarningStageIsSpokenAndWorded() {
         let metric = PeriodUsageMetric(period: .fiveHours, usedTokens: 90, limitTokens: 100)
-        XCTAssertEqual(gaugeWarningWord(for: metric.remainingRatio), "残りわずか")
+        XCTAssertEqual(QuotaWarning(ratio: metric.remainingRatio)?.word, "残りわずか")
         XCTAssertTrue(PeriodLimitRowView(metric: metric, isHighlighted: false)
             .accessibilityUsageValue.contains("残りわずか"))
     }

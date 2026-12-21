@@ -59,8 +59,8 @@ final class OnboardingController: ObservableObject {
 
         var title: String {
             switch self {
-            case .overview: return "AIの利用状況を、ひと目で"
-            case .display: return "最初の表示を選ぶ"
+            case .overview: return "AIの残量と使用量"
+            case .display: return "表示を選ぶ"
             case .services: return "集計するAIを選ぶ"
             }
         }
@@ -118,7 +118,7 @@ struct CollectionIntroductionView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("全3ステップ中、\(controller.currentPage.rawValue + 1)ステップ目")
                 Spacer()
-                Button("設定へ") { controller.skipToConnection() }
+                Button("AI選択へ") { controller.skipToConnection() }
                     .disabled(!controller.canSkip)
                     .help("集計するAIの選択へ進みます。まだ集計は開始しません")
             }
@@ -166,10 +166,10 @@ struct CollectionIntroductionView: View {
                                   reduceTransparency: reduceTransparency, motion: .rest)
                     .frame(width: 56, height: 64)
                     .accessibilityHidden(true)
-                Text("メニューバーとウィジェットで、複数のAIをまとめて確認できます。")
+                Text("複数のAIをメニューバーとウィジェットで確認できます。")
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("公式値・設定上限からの目安・未取得を区別して表示します。")
+            Text("公式値と違い、設定上限からの目安には「約」が付きます。残量が不明な枠は「未取得」です。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -189,7 +189,7 @@ struct CollectionIntroductionView: View {
                 ],
                 highlightedPeriod: nil, isDetailed: monitor.isDetailedView, serviceID: "openai"
             )
-            Text("表示サンプルです。開始後も上部の切替で変更できます。")
+            Text("表示例です。あとから切り替えられます。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

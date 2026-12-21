@@ -1,51 +1,12 @@
 import SwiftUI
 import AIMeterCore
 
-// MARK: - Formatting Helpers
-
-func gaugeColor(for remainingRatio: Double) -> Color {
-    if remainingRatio < 0.15 {
-        return .red
-    } else if remainingRatio < 0.35 {
-        return .orange
-    } else {
-        return Color.primary.opacity(0.68)
-    }
-}
-
-func percentageTextColor(for remainingRatio: Double) -> Color {
-    if remainingRatio < 0.15 {
-        return .red
-    } else if remainingRatio < 0.35 {
-        return .orange
-    } else {
-        return .primary
-    }
-}
-
-func gaugeWarningSymbol(for remainingRatio: Double) -> String? {
-    if remainingRatio < 0.15 {
-        return "exclamationmark.octagon.fill"
-    } else if remainingRatio < 0.35 {
-        return "exclamationmark.triangle.fill"
-    } else {
-        return nil
-    }
-}
-
-/// The word shown beside the warning symbol, so color is never the only cue.
-func gaugeWarningWord(for remainingRatio: Double) -> String? {
-    if remainingRatio < 0.15 { return "残りわずか" }
-    if remainingRatio < 0.35 { return "注意" }
-    return nil
-}
-
 // MARK: - Single Period Limit Row View (macOS Tahoe Liquid Glass Design)
 struct PeriodLimitRowView: View {
     let metric: PeriodUsageMetric
     let isHighlighted: Bool
+    var reserveWarningSpace = false
     var unit: String = "tokens"
-    var accent: Color = .accentColor
     var showUsageAmounts: Bool = false
 
     var accessibilityUsageValue: String {
@@ -57,7 +18,7 @@ struct PeriodLimitRowView: View {
                 : status
         }
         let prefix = metric.remainingSource == .configuredLimit ? "設定上限からの目安、" : ""
-        let stage = gaugeWarningWord(for: metric.remainingRatio).map { "、\($0)" } ?? ""
+        let stage = QuotaWarning(ratio: metric.remainingRatio).map { "、\($0.word)" } ?? ""
         let percentage = "\(prefix)残り \(metric.remainingPercent)パーセント\(stage)"
         guard showUsageAmounts && metric.hasTokenAllowance else { return percentage }
         return "\(percentage)、残量の目安 \(formatCompactUsage(metric.remainingTokens, unit: unit)) \(unit)"
@@ -66,72 +27,61 @@ struct PeriodLimitRowView: View {
     var body: some View {
         let ratio = metric.remainingRatio
         let pct = metric.remainingPercent
-        let usageText = metric.isValid ? formatCompactUsage(metric.remainingTokens, unit: unit) : "数値エラー"
+        let warning = metric.isRemainingAvailable ? QuotaWarning(ratio: ratio) : nil
+        let unitLabel = unit == "tokens" ? "トークン" : unit
 
-        HStack(spacing: 8) {
-            // 1. Period Label
-            Text(metric.displayLabel)
-                .font(.caption.weight(isHighlighted ? .semibold : .regular))
-                .foregroundStyle(isHighlighted ? .primary : .secondary)
-                .frame(width: metric.isQuotaOnly ? 128 : 38, alignment: .leading)
-                .lineLimit(2)
-                .help(metric.displayLabel)
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(metric.displayLabel)
+                    .font(.caption.weight(isHighlighted ? .semibold : .regular))
+                    .foregroundStyle(isHighlighted ? .primary : .secondary)
+                    .frame(width: metric.isQuotaOnly ? 128 : 38, alignment: .leading)
+                    .lineLimit(2)
+                    .help(metric.displayLabel)
 
-            // 2. Native remaining-capacity gauge
-            if metric.isRemainingAvailable {
-                RemainingQuotaGauge(ratio: ratio)
-
-                if let symbol = gaugeWarningSymbol(for: ratio), let word = gaugeWarningWord(for: ratio) {
-                    HStack(spacing: 2) {
-                        Image(systemName: symbol)
-                            .foregroundStyle(percentageTextColor(for: ratio))
-                        Text(word)
+                if metric.isRemainingAvailable {
+                    RemainingQuotaGauge(ratio: ratio)
+                    // Reserve the same space for every row, even without a warning.
+                    if let warning {
+                        HStack(spacing: 2) {
+                            Image(systemName: warning.symbol).foregroundStyle(warning.color)
+                            Text(warning.shortWord)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .fixedSize()
+                        .frame(width: 50, alignment: .trailing)
+                    } else if reserveWarningSpace {
+                        Color.clear.frame(width: 50, height: 1)
                     }
-                    .font(.caption2.weight(.semibold))
-                    .fixedSize()
-                }
-
-                // Optional amount; percentages remain the default presentation.
-                if showUsageAmounts && metric.hasTokenAllowance {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("約 \(usageText)")
-                        Text(unit == "tokens" ? "トークン" : unit)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                    }
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: 76, alignment: .trailing)
-                        .help("残量の目安: \(usageText) \(unit)")
-                }
-            } else if metric.isValid {
-                Spacer(minLength: 0)
-                if showUsageAmounts && !metric.isQuotaOnly {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("推定使用量")
-                            .font(.system(size: 9))
-                        Text("\(formatCompactUsage(metric.usedTokens, unit: unit)) \(unit == "tokens" ? "トークン" : unit)")
+                } else if metric.isValid {
+                    Spacer(minLength: 0)
+                    if showUsageAmounts && !metric.isQuotaOnly {
+                        Text("推定使用量 \(formatCompactUsage(metric.usedTokens, unit: unit)) \(unitLabel)")
                             .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .foregroundStyle(.secondary)
+                } else {
+                    Text("数値エラー")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+
+                Text(metric.isValid ? metric.remainingSource.percentText(pct) : "—")
+                    .font(.body.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(metric.isRemainingAvailable ? Color.primary : Color.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                }
-            } else {
-                Text("数値エラー")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(width: 52, alignment: .trailing)
             }
 
-            // 4. Remaining Percentage
-            Text(metric.isValid ? metric.remainingSource.percentText(pct) : "—")
-                .font(.callout.weight(.semibold).monospacedDigit())
-                .foregroundStyle(metric.isRemainingAvailable ? percentageTextColor(for: ratio) : .secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 46, alignment: .trailing)
+            if showUsageAmounts && metric.isRemainingAvailable && metric.hasTokenAllowance {
+                Text("残り 約\(formatCompactUsage(metric.remainingTokens, unit: unit)) \(unitLabel)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
@@ -195,10 +145,6 @@ struct ProviderUsageSection: View {
         return metrics
     }
 
-    private var accent: Color {
-        providerAccentColor(for: title)
-    }
-
     private var resolvedIconName: String {
         if let iconName, !iconName.isEmpty {
             return iconName
@@ -207,7 +153,9 @@ struct ProviderUsageSection: View {
     }
 
     var body: some View {
-        if displayedMetrics.isEmpty {
+        let rows = displayedMetrics
+        let hasWarning = rows.contains { $0.isRemainingAvailable && QuotaWarning(ratio: $0.remainingRatio) != nil }
+        if rows.isEmpty {
             EmptyView()
         } else {
             GroupBox {
@@ -222,16 +170,16 @@ struct ProviderUsageSection: View {
                     if isAwaitingFirstCollection {
                         notice(hasPreviousValues ? "前回の値です。集計中…" : "最初の集計中…", color: .secondary)
                     } else if isPartial {
-                        notice("一部のログを集計できず、値は部分的です", color: .orange)
+                        notice("一部のログが集計に含まれていません", color: .orange)
                     }
                     if !isAwaitingFirstCollection || hasPreviousValues {
                         VStack(spacing: 3) {
-                            ForEach(displayedMetrics) { metric in
+                            ForEach(rows) { metric in
                                 PeriodLimitRowView(
                                     metric: metric,
                                     isHighlighted: highlightedPeriod == metric.period && selectedFilter == nil,
+                                    reserveWarningSpace: hasWarning,
                                     unit: unit,
-                                    accent: accent,
                                     showUsageAmounts: showUsageAmounts
                                 )
                             }
@@ -284,7 +232,7 @@ struct ProviderUsageSection: View {
             Text("残り")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 46, alignment: .trailing)
+                .frame(width: 52, alignment: .trailing)
         }
     }
 
@@ -294,7 +242,7 @@ struct ProviderUsageSection: View {
                 .font(.headline)
 
             if metrics.allSatisfy(\.isQuotaOnly) {
-                Text("Antigravityが返す利用枠の残り割合です。トークン数や設定上限からの推計ではありません。取得できない枠は未取得とし、リセット予定を過ぎた値は再取得まで表示しません。")
+                Text("Antigravityの公式残量です。取得できない枠は「未取得」と表示します。リセット予定を過ぎた値は再取得まで表示しません。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if serviceID != "gemini" && metrics.contains(where: \.requiresOfficialQuota) {
@@ -315,7 +263,7 @@ struct ProviderUsageSection: View {
                     .foregroundStyle(.secondary)
                 #endif
             } else if metrics.contains(where: { $0.remainingSource == .configuredLimit }) {
-                Text("『約』の残り％は設定した上限から算出した目安です。サービスから取得した公式残量ではありません。")
+                Text("「約」は設定した上限からの目安です。公式残量とは異なります。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -339,7 +287,7 @@ struct ProviderUsageSection: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("API換算額、参考")
                     .accessibilityValue(String(format: "%.2f米ドル", usedCostUSD))
-                Text("取得した利用量のAPI料金相当額です。契約料金や実際の請求額を示すものではありません。")
+                Text("API料金に換算した参考額です。実際の請求額とは異なります。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

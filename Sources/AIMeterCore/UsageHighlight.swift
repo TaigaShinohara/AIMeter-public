@@ -75,7 +75,7 @@ public struct UsageHighlight: Equatable {
         if hasInvalid { notes.append("数値を確認できない枠もあるよ。") }
         if hasUnavailable { notes.append("残量が未取得の枠もあるよ。") }
 
-        if let lowest = candidates.first, lowest.metric.remainingRatio < 0.35 {
+        if let lowest = candidates.first, let warning = QuotaWarning(ratio: lowest.metric.remainingRatio) {
             let metric = lowest.metric
             let previous = updateFailed || isOld || isRefreshing || hasPassedReset
             let amount = metric.remainingRatio > 0 && metric.remainingPercent == 0
@@ -83,8 +83,8 @@ public struct UsageHighlight: Equatable {
             let subject = "\(lowest.service.name)の\(metric.displayLabel)枠"
             let qualifier = metric.remainingSource == .configuredLimit ? "設定上限の目安は" : ""
             let sentence = "\(previous ? "前回は" : "")\(subject)、\(qualifier)残り\(amount)\(previous ? "だったよ。" : "だよ。")"
-            return .init(tone: metric.remainingRatio < 0.15 ? .urgent : .attention,
-                         title: metric.remainingRatio < 0.15 ? "残りわずか" : "少なくなってきたよ",
+            return .init(tone: warning == .urgent ? .urgent : .attention,
+                         title: warning == .urgent ? "残りわずか" : "少なくなってきたよ",
                          message: sentence, detail: notes.isEmpty ? nil : notes.joined(separator: " "),
                          serviceID: lowest.service.id)
         }
@@ -94,23 +94,18 @@ public struct UsageHighlight: Equatable {
                          detail: notes.isEmpty ? nil : notes.joined(separator: " "))
         }
         if hasInvalid || hasUnavailable || candidates.isEmpty {
-            return .init(tone: .checking, title: "まだ分からない枠があるよ",
-                         message: "残量を確認できない枠があるよ。全枠表示で見てね。",
+            return .init(tone: .checking, title: "残量が不明な枠があるよ",
+                         message: "「全枠表示」で確認してね。",
                          detail: isRefreshing ? "表示中の値を更新しているよ。" : nil)
         }
         let hasEstimates = candidates.contains { $0.metric.remainingSource == .configuredLimit }
         return .init(tone: .calm, title: "ひとこと",
-                     message: hasEstimates ? "確認できた枠の目安は、どれも残り35%以上だよ。" : "確認できた枠は、どれも残り35%以上だよ。",
-                     detail: [hasEstimates ? "設定上限からの目安を含むよ。" : nil,
-                              isRefreshing ? "表示中の値を更新しているよ。" : nil].compactMap { $0 }.joinedOrNil())
+                     message: hasEstimates ? "設定上限の目安を含め、どの枠も残り35%以上だよ。" : "確認できた枠はどれも残り35%以上だよ。",
+                     detail: isRefreshing ? "表示中の値を更新しているよ。" : nil)
     }
 
     private static func periodOrder(_ period: LimitPeriod?) -> Int {
         guard let period else { return LimitPeriod.allCases.count }
         return LimitPeriod.allCases.firstIndex(of: period) ?? 0
     }
-}
-
-private extension Array where Element == String {
-    func joinedOrNil() -> String? { isEmpty ? nil : joined(separator: " ") }
 }

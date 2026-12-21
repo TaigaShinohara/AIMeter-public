@@ -42,7 +42,7 @@ public enum MenuBarDisplayMode: String, CaseIterable, Codable, Identifiable {
 
     public var label: String {
         switch self {
-        case .smart: return "最逼迫のみ (推奨)"
+        case .smart: return "残り％が最も少ない1件"
         case .compact: return "コンパクト (2つ)"
         case .iconOnly: return "数値のみ"
         case .all: return "すべて表示"

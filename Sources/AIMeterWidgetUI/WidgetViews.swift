@@ -153,13 +153,13 @@ private struct SmallServiceContent: View {
                         // The widest value, 約100%, must leave room for 残り
                         // within the small widget's 128 pt content width.
                         .font(.system(size: 24, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(percentColor(item.remainingPercent))
+                        .foregroundStyle(.primary)
                         .fixedSize()
                         .widgetLayoutFrame("primary.percent:\(item.id)")
                     Group {
-                        if let stage = WidgetStage(percent: item.remainingPercent) {
+                        if let stage = QuotaWarning(ratio: item.remainingRatio) {
                             HStack(spacing: 2) {
-                                Image(systemName: stage.symbol).foregroundStyle(percentColor(item.remainingPercent))
+                                Image(systemName: stage.symbol).foregroundStyle(stage.color)
                                 Text(stage.shortWord)
                             }
                         } else {
@@ -242,8 +242,8 @@ private struct ServiceRow: View {
                             WidgetRemainingBar(item: item)
                             // A fixed slot keeps every row's bar the same width.
                             HStack(spacing: 2) {
-                                if let stage = WidgetStage(percent: item.remainingPercent) {
-                                    Image(systemName: stage.symbol).foregroundStyle(percentColor(item.remainingPercent))
+                                if let stage = QuotaWarning(ratio: item.remainingRatio) {
+                                    Image(systemName: stage.symbol).foregroundStyle(stage.color)
                                     Text(stage.shortWord)
                                 }
                             }
@@ -252,7 +252,7 @@ private struct ServiceRow: View {
                             .frame(width: 50, alignment: .trailing)
                             Text(item.remainingSource.percentText(item.remainingPercent))
                                 .font(.system(size: 18, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(percentColor(item.remainingPercent))
+                                .foregroundStyle(.primary)
                                 .fixedSize()
                                 .frame(width: 66, alignment: .trailing)
                                 .widgetLayoutFrame("primary:\(item.id)")
@@ -299,7 +299,7 @@ struct WidgetRowText {
         let value: String
         if item.isRemainingAvailable {
             let source = item.remainingSource == .official ? "公式残量" : "設定上限からの目安"
-            let stage = WidgetStage(percent: item.remainingPercent).map { "、\($0.word)" } ?? ""
+            let stage = QuotaWarning(ratio: item.remainingRatio).map { "、\($0.word)" } ?? ""
             value = "\(source)、残り\(item.remainingPercent)パーセント\(stage)"
         } else {
             value = "公式残量 未取得"
@@ -325,7 +325,7 @@ private struct WidgetRemainingBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.12))
                     .widgetLayoutFrame("bar.track:\(item.id)")
-                Capsule().fill(barColor(item.remainingPercent))
+                Capsule().fill(QuotaWarning(ratio: item.remainingRatio)?.color ?? Color.primary.opacity(0.68))
                     .frame(width: remainingFillWidth(ratio: item.remainingRatio, width: geometry.size.width))
                     .widgetLayoutFrame("bar.fill:\(item.id)")
             }
@@ -338,31 +338,6 @@ private struct WidgetRemainingBar: View {
 func remainingFillWidth(ratio: Double, width: CGFloat) -> CGFloat {
     guard ratio.isFinite, width.isFinite else { return 0 }
     return max(0, width) * CGFloat(min(max(ratio, 0), 1))
-}
-
-/// Symbol and word accompany the warning colors.
-struct WidgetStage {
-    let symbol: String
-    let word: String
-    let shortWord: String
-
-    init?(percent: Int) {
-        if percent <= 15 {
-            (symbol, word, shortWord) = ("exclamationmark.octagon.fill", "残りわずか", "わずか")
-        } else if percent <= 35 {
-            (symbol, word, shortWord) = ("exclamationmark.triangle.fill", "注意", "注意")
-        } else {
-            return nil
-        }
-    }
-}
-
-private func percentColor(_ percent: Int) -> Color {
-    percent <= 15 ? .red : percent <= 35 ? .orange : .primary
-}
-
-private func barColor(_ percent: Int) -> Color {
-    percent <= 15 ? .red : percent <= 35 ? .orange : .primary.opacity(0.68)
 }
 
 private struct WidgetEmptyContent: View {
