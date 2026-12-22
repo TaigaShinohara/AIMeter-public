@@ -284,13 +284,13 @@ private enum VerifySecurityRuntime {
         report.checks["fifoRejectionDidNotBlock"] = ProcessInfo.processInfo.systemUptime - started < 1
     }
 
-    private static func widgetFixture(used: Int = 25, cost: Double = 0) throws -> AIMeterWidgetSnapshot {
+    private static func widgetFixture(used: Int = 25, timestamp: TimeInterval = 1_792_400_000) throws -> AIMeterWidgetSnapshot {
         guard let item = WidgetServiceItem.fromMetrics(
             id: "synthetic", name: "Synthetic", shortName: "S", iconName: "cpu", unit: "tokens",
             metrics: [PeriodUsageMetric(period: .monthly, usedTokens: used, limitTokens: 100)]
         ) else { throw ProbeFailure("widget_fixture") }
-        return .make(services: [item], totalCostUSD: cost,
-                     updatedAt: Date(timeIntervalSince1970: 1_792_400_000), hasData: true)
+        return .make(services: [item], totalCostUSD: 0,
+                     updatedAt: Date(timeIntervalSince1970: timestamp), hasData: true)
     }
 
     /// Each field and the service count satisfy the model's individual limits;
@@ -307,8 +307,10 @@ private enum VerifySecurityRuntime {
                 resetText: field, quotaWindowLabel: field
             )
         }
+        // Keep the long usage strings in the encoded payload to exceed the byte budget.
         return .make(services: items, totalCostUSD: 0,
-                     updatedAt: Date(timeIntervalSince1970: 1_792_400_000), hasData: true)
+                     updatedAt: Date(timeIntervalSince1970: 1_792_400_000), hasData: true,
+                     showUsageAmounts: true)
     }
 
     private static func syntheticDirectoryEntries(_ url: URL) throws -> Set<String> {
@@ -402,7 +404,8 @@ private enum VerifySecurityRuntime {
         report.observation["widgetPlainFileExtendedACLEntries"] = plainACL
         report.checks["widgetPlainFileHasNoExtendedACL"] = plainACL == 0
 
-        let invalid = try widgetFixture(cost: -1)
+        // Widget snapshots discard costs, but preserve the timestamp for validation.
+        let invalid = try widgetFixture(timestamp: -1)
         let oversized = oversizedWidgetFixture()
         let oversizedBytes = try JSONEncoder().encode(oversized).count
         report.observation["widgetOversizeFixtureEncodedBytes"] = oversizedBytes
