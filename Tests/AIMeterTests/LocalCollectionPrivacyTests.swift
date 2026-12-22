@@ -30,6 +30,26 @@ final class LocalCollectionPrivacyTests: XCTestCase {
         try write(path, data)
     }
 
+    func testMissingSourceAndUnreadableLogHaveDifferentCacheOutcomes() async throws {
+        let absent = try await LocalUsageCollector.collectAndSave(targetFileURL: destination,
+            enabledProviderIDs: ["claude"], home: home)
+        XCTAssertTrue(absent.detectedProviders?.isEmpty == true)
+        XCTAssertNil(absent.incompleteProviders)
+        let previous = try Data(contentsOf: destination)
+
+        let log = try write(".claude/projects/synthetic/blocked.jsonl", Data("{}\n".utf8))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: log.path)
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: log.path), "Requires enforced file permissions")
+        do {
+            _ = try await LocalUsageCollector.collectAndSave(targetFileURL: destination,
+                enabledProviderIDs: ["claude"], home: home)
+            XCTFail("An unreadable source must not replace the last successful snapshot")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), previous)
+    }
+
     func testDisabledProvidersNeverOpenTheirSourcesAndArePrunedFromTheCache() async throws {
         let paths = [".codex/sessions", ".gemini/antigravity/brain", ".gemini/tmp", ".claude", ".claude.json",
                      "Library/Application Support/Grok Bot/sand-client-persistence", ".grokbot",

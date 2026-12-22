@@ -1,4 +1,5 @@
 import XCTest
+import Security
 import AIMeterCore
 @testable import AIMeter
 
@@ -330,6 +331,10 @@ final class UsageNotificationTests: XCTestCase {
             defaults: defaults,
             startMonitoring: false,
             requiresCollectionIntroduction: false,
+            keychainOperations: .init(
+                update: { _, _ in errSecAuthFailed }, add: { _ in errSecAuthFailed },
+                delete: { _ in errSecAuthFailed }, copyMatching: { _ in (errSecItemNotFound, nil) }
+            ),
             localCollector: { _, _ in
                 LocalUsageData(
                     openaiServerUsedPercentByPeriod: ProviderPeriodPercentJSON(fiveHours: 90, weekly: 20),
