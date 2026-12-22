@@ -156,6 +156,7 @@ extension UsageMonitor {
     }
 
     func loadLocalJSON(from customURL: URL? = nil) -> LocalUsageData? {
+        guard !requiresCollectionIntroduction, automaticallyPublishSnapshots || customURL != nil else { return nil }
         let url = customURL ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ai_meter_usage.json")
         return SharedStore.loadLocalUsageData(from: url)
     }

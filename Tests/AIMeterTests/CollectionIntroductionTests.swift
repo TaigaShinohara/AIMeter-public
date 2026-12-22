@@ -90,6 +90,63 @@ final class CollectionIntroductionTests: XCTestCase {
     }
 
     @MainActor
+    func testPendingCacheThenSelectedLogAndAllOffAcrossRestart() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sessions = home.appendingPathComponent(".codex/sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let log = sessions.appendingPathComponent("synthetic.jsonl")
+        let usage = home.appendingPathComponent("usage.json")
+        let widget = home.appendingPathComponent("widget.json")
+        let record: [String: Any] = [
+            "timestamp": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60)),
+            "payload": ["type": "token_count", "info": [
+                "total_token_usage": ["input_tokens": 1200, "output_tokens": 300]
+            ]]
+        ]
+        var original = try JSONSerialization.data(withJSONObject: record)
+        original.append(10)
+        try original.write(to: log)
+        try JSONEncoder().encode(LocalUsageData(openaiUsedTokens: 99)).write(to: usage)
+        var selections: [Set<String>] = []
+        let monitor = UsageMonitor(defaults: defaults, startMonitoring: false,
+            requiresCollectionIntroduction: true, keychainOperations: noCredentials {},
+            localCollector: { ids, permit in
+                selections.append(ids)
+                return try await LocalUsageCollector.collectAndSave(targetFileURL: usage,
+                    enabledProviderIDs: ids, commitPermit: permit, home: home, cache: UsageFileCache())
+            })
+        monitor.showGeminiSection = false
+        monitor.restoreLocalSnapshot(from: usage)
+        monitor.publishWidgetSnapshot(to: widget)
+        XCTAssertFalse(monitor.hasUsageSnapshot)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: widget.path))
+
+        monitor.beginCollection()
+        XCTAssertEqual(monitor.loadLocalJSON(from: usage)?.openaiUsedTokens, 99)
+        monitor.showUsageAmounts = true
+        await monitor.refresh()
+        XCTAssertNil(monitor.collectionError)
+        monitor.publishWidgetSnapshot(to: widget)
+        let selected = try SharedStore.readWidgetSnapshot(at: widget)
+        XCTAssertEqual(selected.allServices.map(\.id), ["openai"])
+        XCTAssertEqual(selected.allServices.first?.usedTokens, 1500)
+
+        monitor.showOpenAISection = false
+        await monitor.refresh()
+        XCTAssertNil(monitor.collectionError)
+        monitor.publishWidgetSnapshot(to: widget)
+        XCTAssertTrue(try SharedStore.readWidgetSnapshot(at: widget).allServices.isEmpty)
+        XCTAssertEqual(selections, [["openai"], []])
+        XCTAssertEqual(try Data(contentsOf: log), original)
+        let restarted = UsageMonitor(defaults: defaults, startMonitoring: false,
+                                     keychainOperations: noCredentials { XCTFail("All services disabled") })
+        XCTAssertTrue(CollectionIntroduction.hasAcknowledged(in: defaults))
+        XCTAssertTrue(restarted.enabledLocalProviderIDs.isEmpty)
+        XCTAssertTrue(restarted.showUsageAmounts)
+    }
+
+    @MainActor
     func testSyntheticIntroductionSelectionsAndCollectionFailureRender() async throws {
         var collections = 0
         let monitor = UsageMonitor(defaults: defaults, startMonitoring: false,

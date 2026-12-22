@@ -73,8 +73,10 @@ final class MonitorPrivacyTests: XCTestCase {
             keychainOperations: operations, localCollector: { ids, permit in
                 if ids.contains("openai") {
                     began.fulfill()
-                    try await Task.sleep(nanoseconds: 5_000_000_000)
-                    try permit.withPermission { oldCommits += 1 }
+                    // Simulate a collector that completes despite cancellation.
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    try? permit.withPermission { oldCommits += 1 }
+                    return LocalUsageData(openaiUsedTokens: 123)
                 }
                 return LocalUsageData(updatedAt: "2026-11-01T00:00:00Z")
             })
@@ -83,6 +85,8 @@ final class MonitorPrivacyTests: XCTestCase {
         monitor.showOpenAISection = false
         await task.value
         XCTAssertEqual(oldCommits, 0)
+        XCTAssertFalse(monitor.hasUsageSnapshot)
+        XCTAssertEqual(monitor.openaiUsedTokens, 0)
         XCTAssertFalse(monitor.enabledLocalProviderIDs.contains("openai"))
     }
 
