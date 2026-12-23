@@ -6,7 +6,7 @@ Codex、Gemini / Antigravity、Claude Code、Grok Bot、GitHub Copilot、Windsur
 
 ## 公開内容と環境
 
-このリポジトリはMIT Licenseでソースコードを公開しています。署名・公証済みアプリの配布Releaseは準備中です。公開されるまではソースコードからビルドしてください。
+ソースコードはMIT Licenseで公開しています。[AIMeter 1.2.0 開発版（build 2）](https://github.com/TaigaShinohara/AIMeter-public/releases/tag/v1.2.0-dev.2) を署名・公証済みのPre-releaseとして配布しています。安定版はまだ公開していません。
 
 - 実行対象：macOS 14以降
 - ビルド：macOS 27 SDKを含むXcode（新しいSwiftUI APIを参照）
@@ -14,11 +14,11 @@ Codex、Gemini / Antigravity、Claude Code、Grok Bot、GitHub Copilot、Windsur
 - アプリバンドルの生成とPythonテスト：Python 3.9以降
 - 通常のアプリ動作にPythonは不要
 
-Apple Siliconの合成データによるテストと、実際の配布候補の動作確認は別です。新規macOSユーザーでの初回起動・設定・Widget実表示、Intel実機・macOS 14、任意APIの実接続については、各確認結果を個別に扱います。ソースの公開は、これらの確認や配布アプリの公開を意味しません。
+開発版 build 2では、macOS 27.3（Apple Silicon）で署名・公証・Gatekeeperの検査を行いました。配布アプリの初回起動、Widgetの実表示、アプリ内更新後の再起動、Intel実機、ほかのmacOSバージョン、外部AIサービスへの実接続は未確認です。
 
 ## アプリの入手・導入
 
-配布Releaseの公開後は、次の手順で導入できます。Xcode・Python・GitHub CLIは不要です。
+配布アプリの導入と利用にXcode・Python・GitHub CLIは不要です。
 
 1. [GitHub Releases](https://github.com/TaigaShinohara/AIMeter-public/releases) を開き、利用する版の「動作確認の範囲」と既知の制限を確認します。`Pre-release` 表示のある版は開発版です。
 2. **Assets** の `AIMeter-<version>-macos-universal.zip` をダウンロードして展開します。GitHubが生成する「Source code」はアプリ本体ではありません。
