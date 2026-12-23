@@ -4,20 +4,20 @@ AIMeterは、Mac内のAIツールの利用量や残量の目安をメニュー�
 
 ## 公開内容
 
-このリポジトリではソースコードを公開しています。署名・公証済みアプリの配布Releaseは準備中です。公開されるまでは下記の手順でソースコードからビルドしてください。
+[AIMeter 1.2.0 開発版（build 2）](https://github.com/TaigaShinohara/AIMeter-public/releases/tag/v1.2.0-dev.2) を署名・公証済みのPre-releaseとして配布しています。安定版はまだ公開していません。
 
 実行対象はmacOS 14以降です。ビルドにはmacOS 27 SDKを含むXcodeとPython 3.9以降を使います。通常のアプリ動作にはPythonは不要です。ソース取得と合成データのテスト手順は [README](README.md) にあります。
 
-新規macOSユーザーでの初回起動・設定・Widget実表示、Intel実機・macOS 14での実行、任意APIの実接続は、配布候補ごとに確認が必要です。
+開発版 build 2では、macOS 27.3（Apple Silicon）で署名・公証・Gatekeeperの検査を行いました。配布アプリの初回起動、Widgetの実表示、アプリ内更新後の再起動、Intel実機、ほかのmacOSバージョン、外部AIサービスへの実接続は未確認です。
 
 ## 配布アプリのダウンロードと導入
 
-以下は配布Releaseの公開後に使える手順です。アプリの導入・通常動作にはXcode・Python・GitHub CLIは不要です。
+配布アプリの導入と利用にXcode・Python・GitHub CLIは不要です。
 
 1. [GitHub Releases](https://github.com/TaigaShinohara/AIMeter-public/releases) を開き、版ごとの「動作確認の範囲」と既知の制限を確認します。`Pre-release` は安定版の前に試す開発版です。開発版が必要な場合は一覧から選んでください。
-2. **Assets** にある `AIMeter-<version>-macos-universal.zip` をダウンロードします。たとえば `v1.2.0-dev.1` のZIP名は `AIMeter-1.2.0-macos-universal.zip` です。GitHubが生成する「Source code」ZIP・tar.gzはアプリ本体ではありません。
+2. **Assets** にある `AIMeter-<version>-macos-universal.zip` をダウンロードします。`v1.2.0-dev.2` のZIP名は `AIMeter-1.2.0-macos-universal.zip` です。GitHubが生成する「Source code」ZIP・tar.gzはアプリ本体ではありません。
 3. ZIPを展開して `AIMeter.app` をアプリケーションフォルダへ移動します。既存のAIMeterがある場合は終了し、旧版を別の場所に保管してから入れ替えてください。
-4. アプリケーションフォルダの `AIMeter.app` をFinderから開き、初回の説明を読みます。集計するCodex・Geminiを選び、「選んだサービスで使い始める」を押すまでログを読み取りません。他のサービスやログの場所は、開始後に「設定 → サービス連携」から選べます。API連携を設定せずにローカル集計を使えます。
+4. アプリケーションフォルダの `AIMeter.app` をFinderから開き、初回の説明を読みます。集計するCodex・Geminiを選び、「使い始める」を押すまでログを読み取りません。他のサービスやログの場所は、開始後に「設定 → サービス連携」から選べます。API連携を設定せずにローカル集計を使えます。
 5. 本体で表示と設定を確認し、「今すぐ更新」を実行します。macOSのウィジェット編集からAIMeterを追加すると、小・中・大のWidgetを使えます。本体が保存した表示情報を使うため、初回保存前は本体の起動・更新を案内します。
 
 macOSから開けない旨の警告が出る場合は、警告文とmacOS・アプリの版を [Issue](https://github.com/TaigaShinohara/AIMeter-public/issues) またはREADMEのお問い合わせ先へ報告してください。Gatekeeperの無効化やquarantine属性の削除で回避しないでください。個人ログ・集計ファイル・APIキーは添付しないでください。
@@ -70,7 +70,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/local_build.py install
 
 ## ✨ 起動後の動作と設定
 
-新規利用者は、初回の説明で集計するサービスを選び、「選んだサービスで使い始める」を押すとローカル収集が始まります。すべてオフで開始して、あとからサービスを選ぶこともできます。既存利用者の更新では、これまでの設定で収集を継続します。メニューバーのAIMeterから利用量を確認し、必要に応じて「設定」を開いてください。
+新規利用者は、初回の説明で集計するサービスを選び、「使い始める」を押すとローカル収集が始まります。すべてオフで開始して、あとからサービスを選ぶこともできます。既存利用者の更新では、これまでの設定で収集を継続します。メニューバーのAIMeterから利用量を確認し、必要に応じて「設定」を開いてください。
 
 1. **「サービス連携」で表示対象を選ぶ**:
    * サービスを選び、「このサービスを有効にする」を切り替えます。「メニューバーに表示する」はメニューバーの短いタイトルへの表示設定です。
